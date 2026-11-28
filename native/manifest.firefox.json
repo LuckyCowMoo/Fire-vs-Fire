@@ -4,6 +4,7 @@
     "path":  "C:\\Users\\lukea\\Downloads\\Fire-vs-Fire-FVF-clean\\Fire-vs-Fire-FVF-clean\\native\\run_host.bat",
     "type":  "stdio",
     "allowed_extensions":  [
+                               "firevsfire@luckycowmoo.github.io",
                                "template@example.com"
                            ]
 }

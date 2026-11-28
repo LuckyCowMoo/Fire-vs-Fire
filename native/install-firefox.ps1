@@ -195,7 +195,15 @@ if (-not $HostName) {
   $HostName = if ($manifest.name) { $manifest.name } else { 'com.aidetector.classifier' }
 }
 $manifest.name = $HostName
-$manifest.allowed_extensions = @($resolvedExtensionId)
+$allowedList = [System.Collections.Generic.List[string]]::new()
+$allowedList.Add($resolvedExtensionId)
+if (-not $allowedList.Contains('firevsfire@luckycowmoo.github.io')) {
+  $allowedList.Add('firevsfire@luckycowmoo.github.io')
+}
+if (-not $allowedList.Contains('template@example.com')) {
+  $allowedList.Add('template@example.com')
+}
+$manifest.allowed_extensions = $allowedList.ToArray()
 $manifest.path = $runHostPath
 if ($manifest.PSObject.Properties.Name -contains 'arguments') {
   $manifest.PSObject.Properties.Remove('arguments')

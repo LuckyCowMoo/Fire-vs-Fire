@@ -8,7 +8,7 @@ echo ===========================================================================
 echo.
 echo Setting up Python virtual environment, GPU acceleration, and browser bridge...
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0native\install-firefox.ps1" -ExtensionId "template@example.com"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0native\install-firefox.ps1" -ExtensionId "firevsfire@luckycowmoo.github.io"
 if %ERRORLEVEL% NEQ 0 (
     echo.
     echo [!] Setup encountered an issue. Please ensure Python 3.10+ is installed.

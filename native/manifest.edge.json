@@ -1,0 +1,10 @@
+{
+  "name": "com.aidetector.classifier",
+  "description": "Local AI classifier bridge (Microsoft Edge)",
+  "path": "run_host.bat",
+  "type": "stdio",
+  "allowed_origins": [
+    "extension://cmdmojmleokgadmlmanljfnodkklfjdh/",
+    "chrome-extension://cmdmojmleokgadmlmanljfnodkklfjdh/"
+  ]
+}

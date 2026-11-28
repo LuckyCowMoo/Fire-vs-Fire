@@ -372,7 +372,10 @@ function updateNativeHostUI() {
       liveBox.style.background = 'rgba(76, 175, 80, 0.15)';
       liveBox.style.borderColor = 'rgba(76, 175, 80, 0.45)';
     }
-    if (icon) icon.textContent = '✅';
+    if (icon) {
+      icon.className = 'native-status-spinner connected';
+      icon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7cfc00" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+    }
     if (heading) {
       heading.textContent = 'Native Host Connected & Ready!';
       heading.style.color = '#7cfc00';
@@ -401,7 +404,10 @@ function updateNativeHostUI() {
       liveBox.style.background = 'rgba(255, 140, 0, 0.1)';
       liveBox.style.borderColor = 'rgba(255, 140, 0, 0.35)';
     }
-    if (icon) icon.textContent = '⏳';
+    if (icon) {
+      icon.className = 'native-status-spinner';
+      icon.innerHTML = '';
+    }
     if (heading) {
       heading.textContent = 'Waiting for Native Host connection…';
       heading.style.color = '#ffb020';

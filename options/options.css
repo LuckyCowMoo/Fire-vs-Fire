@@ -2050,3 +2050,21 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.08);
   line-height: 1.45;
 }
+
+
+/* Support & Donate Collapsible Panel */
+.donate-panel .ethical-pledge-box {
+  margin-top: 10px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(24, 163, 74, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  color: #d1fae5;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.donate-panel-body {
+  padding-top: 10px;
+}

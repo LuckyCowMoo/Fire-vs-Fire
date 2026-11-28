@@ -1,9 +1,10 @@
 {
   "name": "com.aidetector.classifier",
   "description": "Local AI classifier bridge (Chrome/Chromium)",
-  "path": "C:\\Users\\lukea\\Downloads\\Fire-vs-Fire-FVF-clean\\Fire-vs-Fire-FVF-clean\\native\\run_host.bat",
+  "path": "run_host.bat",
   "type": "stdio",
   "allowed_origins": [
-    "chrome-extension://cmdmojmleokgadmlmanljfnodkklfjdh/"
+    "chrome-extension://cmdmojmleokgadmlmanljfnodkklfjdh/",
+    "extension://cmdmojmleokgadmlmanljfnodkklfjdh/"
   ]
 }

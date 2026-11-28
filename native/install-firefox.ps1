@@ -211,14 +211,19 @@ $regKeyFirefox = "HKCU\Software\Mozilla\NativeMessagingHosts\$HostName"
 Write-Host "Registering Firefox: $regKeyFirefox -> $manifestPath"
 reg add $regKeyFirefox /ve /d "$manifestPath" /f | Out-Null
 
-# Update Chrome/Chromium manifest JSON
+# Update Chrome/Chromium & Edge manifest JSON
 $chromeManifestPath = Join-Path $scriptRoot 'manifest.chrome.json'
+$edgeManifestPath = Join-Path $scriptRoot 'manifest.edge.json'
+$resolvedChromeId = Resolve-ChromeExtensionId -ManifestPath $extensionManifestPath -ExplicitChromeId $ChromeExtensionId
+
 if (Test-Path $chromeManifestPath) {
-  $resolvedChromeId = Resolve-ChromeExtensionId -ManifestPath $extensionManifestPath -ExplicitChromeId $ChromeExtensionId
   $chromeManifest = Get-Content -Raw -Path $chromeManifestPath | ConvertFrom-Json
   $chromeManifest.name = $HostName
   $chromeManifest.path = $runHostPath
-  $chromeManifest.allowed_origins = @("chrome-extension://$resolvedChromeId/")
+  $chromeManifest.allowed_origins = @(
+    "chrome-extension://$resolvedChromeId/",
+    "extension://$resolvedChromeId/"
+  )
   if ($chromeManifest.PSObject.Properties.Name -contains 'arguments') {
     $chromeManifest.PSObject.Properties.Remove('arguments')
   }
@@ -226,18 +231,32 @@ if (Test-Path $chromeManifestPath) {
   $chromeManifest.description = 'Local AI classifier bridge (Chrome/Chromium)'
   $chromeJson = $chromeManifest | ConvertTo-Json -Depth 5
   [System.IO.File]::WriteAllText($chromeManifestPath, $chromeJson, $utf8NoBom)
+}
 
-  # Register in HKCU for Chrome, Edge, Brave, and Chromium/Opera/Vivaldi
-  $chromiumRegKeys = @(
-    @{ Name = 'Chrome'; Key = "HKCU\Software\Google\Chrome\NativeMessagingHosts\$HostName" },
-    @{ Name = 'Edge'; Key = "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\$HostName" },
-    @{ Name = 'Brave'; Key = "HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName" },
-    @{ Name = 'Chromium'; Key = "HKCU\Software\Chromium\NativeMessagingHosts\$HostName" }
+# Generate / Update Microsoft Edge manifest JSON
+$edgeManifest = [PSCustomObject]@{
+  name = $HostName
+  description = 'Local AI classifier bridge (Microsoft Edge)'
+  path = $runHostPath
+  type = 'stdio'
+  allowed_origins = @(
+    "extension://$resolvedChromeId/",
+    "chrome-extension://$resolvedChromeId/"
   )
-  foreach ($entry in $chromiumRegKeys) {
-    Write-Host "Registering $($entry.Name): $($entry.Key) -> $chromeManifestPath"
-    reg add $entry.Key /ve /d "$chromeManifestPath" /f | Out-Null
-  }
+}
+$edgeJson = $edgeManifest | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText($edgeManifestPath, $edgeJson, $utf8NoBom)
+
+# Register in HKCU for Chrome, Edge, Brave, and Chromium/Opera/Vivaldi
+$chromiumRegKeys = @(
+  @{ Name = 'Chrome'; Key = "HKCU\Software\Google\Chrome\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath },
+  @{ Name = 'Edge'; Key = "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\$HostName"; Manifest = $edgeManifestPath },
+  @{ Name = 'Brave'; Key = "HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath },
+  @{ Name = 'Chromium'; Key = "HKCU\Software\Chromium\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath }
+)
+foreach ($entry in $chromiumRegKeys) {
+  Write-Host "Registering $($entry.Name): $($entry.Key) -> $($entry.Manifest)"
+  reg add $entry.Key /ve /d "$($entry.Manifest)" /f | Out-Null
 }
 
 Write-Host "Done. Registered native messaging bridge for Firefox, Chrome, Edge, Brave, Opera, and Vivaldi."

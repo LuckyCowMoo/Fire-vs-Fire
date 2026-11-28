@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fire Vs Fire",
-  "description": "Local, hardware-accelerated AI & custom content detector powered by Fire vs Fire classifiers.",
+  "description": "Local, hardware-accelerated AI & custom content detector.",
   "version": "0.1.0",
   "icons": {
     "16": "icons/icon-16.png",

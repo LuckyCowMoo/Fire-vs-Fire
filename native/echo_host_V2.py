@@ -759,8 +759,11 @@ class PriorityClassificationEngine:
         # content_hash -> task_dict
         self._pending_by_hash: Dict[str, Dict[str, Any]] = {}
 
-        # Currently executing task (0 or 1)
+        # Currently executing task (0 or 1) and active ensemble
         self._in_flight_task: Optional[Dict[str, Any]] = None
+        self._in_flight_ensemble: Optional[Dict[str, Any]] = None
+        # Track current active category per priority tier (P0 -> P1 -> P2 -> P3)
+        self._current_category_by_priority: Dict[int, str] = {}
         self._running = True
 
         self._worker_thread = threading.Thread(
@@ -1002,8 +1005,10 @@ class PriorityClassificationEngine:
         with self._cond:
             count = len(self._pending_by_hash)
             self._pending_by_hash.clear()
+            self._current_category_by_priority.clear()
             if self._in_flight_task:
                 self._in_flight_task["subscribers"] = []
+                self._in_flight_task["pending_ensembles"] = []
             self._cond.notify_all()
         log(f"[PriorityEngine] Cleared all {count} queued tasks")
         self.emit_queue_status()
@@ -1117,10 +1122,14 @@ class PriorityClassificationEngine:
         # Partial cache hit: if some ensembles are already cached while another category is new,
         # emit the ready ensemble results immediately so they never wait behind uncached models!
         ready_cached_ensembles = []
+        pending_ensembles = []
         for ens in ensembles:
             ens_ok, ens_res, _ = self.cache.evaluate_ensembles_from_cache(content_hash, [ens], item_id=item_id)
             if ens_ok and ens_res:
                 ready_cached_ensembles.extend(ens_res)
+            else:
+                pending_ensembles.append(ens)
+
         if ready_cached_ensembles:
             self._emit_item_results(
                 subscriber={
@@ -1136,6 +1145,11 @@ class PriorityClassificationEngine:
                 },
                 ensemble_results=ready_cached_ensembles,
             )
+
+        if not pending_ensembles:
+            # Everything for this item was already cached! No queue work needed.
+            self.emit_queue_status()
+            return
 
         # Fast-path 2: If decoding failed (e.g. corrupt image or rejected remote URL), return error result immediately
         if decode_error is not None or decoded_input is None:
@@ -1188,13 +1202,13 @@ class PriorityClassificationEngine:
             # Check if identical content is currently in-flight
             if self._in_flight_task and self._in_flight_task.get("content_hash") == content_hash:
                 self._in_flight_task["subscribers"].append(subscriber)
-                self._merge_ensembles_into_task_unlocked(self._in_flight_task, ensembles)
+                self._merge_ensembles_into_task_unlocked(self._in_flight_task, pending_ensembles)
                 log(f"[PriorityEngine] Attached duplicate item {str(item_id)[:50]} to in-flight task {content_hash[:10]}")
                 remaining = self._get_remaining_count_unlocked()
             elif content_hash in self._pending_by_hash:
                 task = self._pending_by_hash[content_hash]
                 task["subscribers"].append(subscriber)
-                self._merge_ensembles_into_task_unlocked(task, ensembles)
+                self._merge_ensembles_into_task_unlocked(task, pending_ensembles)
                 self._recompute_task_priority_unlocked(task)
                 self._cond.notify_all()
                 log(f"[PriorityEngine] Deduplicated queued item {str(item_id)[:50]} (hash={content_hash[:10]}, priority=P{task['priority']})")
@@ -1206,6 +1220,8 @@ class PriorityClassificationEngine:
                     "modality": modality,
                     "decoded_input": decoded_input,
                     "subscribers": [subscriber],
+                    "pending_ensembles": list(pending_ensembles),
+                    "completed_scores": {},
                     "classifier_ids": self._collect_classifier_ids(ensembles),
                     "lazy_load": lazy_load,
                     "seq": self._seq_counter,
@@ -1243,85 +1259,127 @@ class PriorityClassificationEngine:
         for cid in self._collect_classifier_ids(ensembles):
             if cid not in existing:
                 existing.append(cid)
+        pending = task.setdefault("pending_ensembles", [])
+        existing_ens_ids = {e.get("id") for e in pending}
+        for ens in ensembles:
+            eid = ens.get("id")
+            if eid not in existing_ens_ids:
+                is_cached, _, _ = self.cache.evaluate_ensembles_from_cache(task["content_hash"], [ens])
+                if not is_cached:
+                    pending.append(ens)
+                    existing_ens_ids.add(eid)
 
-    def _pop_next_task_unlocked(self) -> Optional[Dict[str, Any]]:
-        if not self._pending_by_hash:
+    def _select_next_work_unit_unlocked(self) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        """
+        Multi-Category Priority Ladder Scheduler:
+        For each content priority level (P0 -> P1 -> P2 -> P3):
+          - Categorize all content items for one category at this priority level.
+          - Then finish all content items at this priority level for all other categories.
+          - Only then move down the priority ladder to the next level.
+        """
+        active_tasks = [t for t in self._pending_by_hash.values() if t.get("pending_ensembles")]
+        if not active_tasks:
             return None
-        # Select task with lowest (priority, seq)
-        best_hash = min(
-            self._pending_by_hash.keys(),
-            key=lambda h: (self._pending_by_hash[h]["priority"], self._pending_by_hash[h]["seq"]),
+
+        # 1. Identify highest priority tier with pending work (0=Hover, 1=Viewport, 2=Offscreen, 3=Background)
+        min_p = min(t.get("priority", 2) for t in active_tasks)
+        tier_tasks = [t for t in active_tasks if t.get("priority", 2) == min_p]
+        tier_tasks.sort(key=lambda t: t.get("seq", 0))
+
+        # 2. Check if the currently active category for this priority tier is still needed
+        active_ens_id = self._current_category_by_priority.get(min_p)
+        if not active_ens_id or not any(
+            any(e.get("id") == active_ens_id for e in t.get("pending_ensembles", []))
+            for t in tier_tasks
+        ):
+            # Select the first pending category from the oldest task in this tier
+            active_ens = tier_tasks[0]["pending_ensembles"][0]
+            active_ens_id = active_ens.get("id") or "default"
+            self._current_category_by_priority[min_p] = active_ens_id
+
+        # 3. Find the oldest task in this tier that still needs this active category
+        target_task = next(
+            (t for t in tier_tasks if any(e.get("id") == active_ens_id for e in t.get("pending_ensembles", []))),
+            None
         )
-        return self._pending_by_hash.pop(best_hash, None)
+        if target_task is None:
+            target_task = tier_tasks[0]
+            target_ens = target_task["pending_ensembles"][0]
+            self._current_category_by_priority[min_p] = target_ens.get("id") or "default"
+        else:
+            target_ens = next(e for e in target_task["pending_ensembles"] if e.get("id") == active_ens_id)
+
+        return target_task, target_ens
 
     def _worker_loop(self) -> None:
-        log("[InferenceWorker] Background single-item inference thread started")
+        log("[InferenceWorker] Background single-item priority inference thread started")
         while self._running:
             task: Optional[Dict[str, Any]] = None
+            target_ens: Optional[Dict[str, Any]] = None
             with self._cond:
-                while self._running and not self._pending_by_hash:
+                while self._running and not any(t.get("pending_ensembles") for t in self._pending_by_hash.values()):
                     self._cond.wait(timeout=15.0)
                     if not self._pending_by_hash:
                         # Check if warm models should be unloaded due to prolonged inactivity
                         self.memory_manager.check_idle_unload(queue_empty=True)
                 if not self._running:
                     break
-                task = self._pop_next_task_unlocked()
-                self._in_flight_task = task
+                work_unit = self._select_next_work_unit_unlocked()
+                if work_unit:
+                    task, target_ens = work_unit
+                    self._in_flight_task = task
+                    self._in_flight_ensemble = target_ens
 
-            if task is None:
+            if not task or not target_ens:
                 continue
 
             try:
-                self._execute_single_task(task)
+                self._execute_single_ensemble_step(task, target_ens)
             except Exception as exc:
-                log(f"[InferenceWorker] Error executing task: {exc}")
+                log(f"[InferenceWorker] Error executing ensemble step: {exc}")
                 import traceback
                 log(traceback.format_exc())
             finally:
                 with self._cond:
                     self._in_flight_task = None
+                    self._in_flight_ensemble = None
                 self.emit_queue_status()
 
-    def _execute_single_task(self, task: Dict[str, Any]) -> None:
+    def _execute_single_ensemble_step(self, task: Dict[str, Any], target_ens: Dict[str, Any]) -> None:
         content_hash = task["content_hash"]
         modality = task["modality"]
         decoded_input = task["decoded_input"]
         lazy_load = bool(task.get("lazy_load", False))
+        ens_id = target_ens.get("id") or f"default_{modality}"
 
-        # Snapshot classifier IDs needed
         with self._lock:
-            classifier_ids = list(task.get("classifier_ids") or [])
             initial_subs = list(task.get("subscribers") or [])
 
         if not initial_subs:
+            with self._lock:
+                task["pending_ensembles"] = [e for e in task.get("pending_ensembles", []) if e.get("id") != ens_id]
+                if not task["pending_ensembles"]:
+                    self._pending_by_hash.pop(content_hash, None)
             return
 
         first_item_id = initial_subs[0].get("itemId")
-        clf_scores: Dict[str, Dict[str, Any]] = {}
+        task_scores = task.setdefault("completed_scores", {})
         t0 = time.time()
 
-        # Run lightweight / Bellows / already-cached classifiers first so fast filters trigger immediately
-        def _clf_sort_key(cid: str) -> Tuple[int, int]:
-            if self.cache.get_classifier_score(content_hash, cid, item_id=first_item_id) is not None:
-                return (0, 0)
-            if str(cid).startswith("bellows_") or "resnet50" in str(cid).lower() or "spider" in str(cid).lower():
-                return (1, 0)
-            return (2, 0)
+        raw_cids = target_ens.get("classifiers") or []
+        classifier_ids = [raw_cids] if isinstance(raw_cids, str) else list(raw_cids)
 
-        classifier_ids.sort(key=_clf_sort_key)
-
-        for idx_cid, cid in enumerate(classifier_ids):
-            # Check if this specific classifier is already cached for this content_hash
+        for cid in classifier_ids:
+            if cid in task_scores:
+                continue
             cached_hit = self.cache.get_classifier_score(content_hash, cid, item_id=first_item_id)
             if cached_hit is not None:
-                clf_scores[cid] = cached_hit
+                task_scores[cid] = cached_hit
                 continue
 
-            # If all subscribers were dropped while we were running previous classifiers, abort early!
             with self._lock:
                 if not task.get("subscribers"):
-                    log(f"[InferenceWorker] Aborting in-flight task {content_hash[:10]} (all subscribers dropped)")
+                    log(f"[InferenceWorker] Aborting in-flight ensemble step for {content_hash[:10]} (all subscribers dropped)")
                     return
 
             classifier = self.memory_manager.acquire_classifier(cid, lazy_load=lazy_load)
@@ -1353,13 +1411,14 @@ class PriorityClassificationEngine:
             c_ms = int((time.time() - c_t0) * 1000)
 
             if score >= 0.0:
-                clf_scores[cid] = {
+                score_record = {
                     "score": round(float(score), 4),
                     "label": clf_label,
                     "model_name": clf_name,
                     "durationMs": c_ms,
                 }
-                # Store in RAM cache for content_hash and all subscriber itemIds
+                task_scores[cid] = score_record
+
                 with self._lock:
                     current_subs = list(task.get("subscribers") or [])
                 self.cache.set_classifier_score(
@@ -1375,31 +1434,18 @@ class PriorityClassificationEngine:
                     if sid:
                         self.cache.register_item_hash(sid, content_hash)
 
-                # If more classifiers remain on this item, stream ONLY the ensemble(s) that just completed on this step
-                if idx_cid < len(classifier_ids) - 1:
-                    for s in current_subs:
-                        s_ens = []
-                        for ens in (s.get("ensembles") or []):
-                            ens_cids = [ens.get("classifiers")] if isinstance(ens.get("classifiers"), str) else (ens.get("classifiers") or [])
-                            if cid in ens_cids and all((c in clf_scores) for c in ens_cids):
-                                s_ens.append(ens)
-                        if s_ens:
-                            partial_res = build_ensemble_results(s_ens, clf_scores, duration_ms=c_ms, cached=False)
-                            self._emit_item_results(s, partial_res)
-
             if lazy_load:
                 self.memory_manager.unload_classifier(cid)
 
         total_ms = int((time.time() - t0) * 1000)
 
-        # Take final subscriber snapshot (including any subscribers that attached while in-flight)
-        with self._lock:
-            final_subscribers = list(task.get("subscribers") or [])
+        # Build ensemble result for this completed category
+        ens_results = build_ensemble_results([target_ens], task_scores, duration_ms=total_ms, cached=False)
 
-        for sub in final_subscribers:
-            sub_ensembles = sub.get("ensembles") or []
-            ens_results = build_ensemble_results(sub_ensembles, clf_scores, duration_ms=total_ms, cached=False)
-            # Also populate legacy classification_cache for backward compatibility
+        with self._lock:
+            current_subs = list(task.get("subscribers") or [])
+
+        for sub in current_subs:
             sub_item_id = sub.get("itemId")
             if sub_item_id:
                 for er in ens_results:
@@ -1412,6 +1458,12 @@ class PriorityClassificationEngine:
                         "timestamp": time.time(),
                     }
             self._emit_item_results(sub, ens_results)
+
+        # Mark this category complete on the task
+        with self._lock:
+            task["pending_ensembles"] = [e for e in task.get("pending_ensembles", []) if e.get("id") != ens_id]
+            if not task["pending_ensembles"]:
+                self._pending_by_hash.pop(content_hash, None)
 
     def _emit_item_results(self, subscriber: Dict[str, Any], ensemble_results: List[Dict[str, Any]]) -> None:
         item_id = subscriber.get("itemId")

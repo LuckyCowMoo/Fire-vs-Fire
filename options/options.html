@@ -10,6 +10,7 @@
     />
     <link rel="stylesheet" href="./options.css" />
     <link rel="stylesheet" href="../content/content.css" />
+    <script src="./init-state.js"></script>
   </head>
   <body>
     <!-- Floating Embers Background Engine -->
@@ -31,6 +32,25 @@
           <span id="run-state-text">Connected — Idle</span>
         </p>
       </header>
+
+      <!-- Native Host Disconnected Callout (shown only when native host is not detected) -->
+      <div id="host-disconnected-callout" class="host-callout-banner" hidden>
+        <div class="host-callout-header">
+          <span class="host-callout-dot" aria-hidden="true"></span>
+          <span class="host-callout-title">Native Host Not Detected</span>
+        </div>
+        <p class="host-callout-desc">
+          Local hardware acceleration and AI models require the Fire vs Fire Native Host bridge. Please install or connect the native host to enable real-time detection.
+        </p>
+        <div class="host-callout-actions">
+          <button type="button" id="callout-setup-host-btn" class="btn btn-primary btn-sm">
+            Setup &amp; Download Native Host
+          </button>
+          <button type="button" id="callout-recheck-host-btn" class="btn btn-outline btn-sm">
+            Check Connection
+          </button>
+        </div>
+      </div>
 
       <!-- Automatic Update Action Bar (shown only when host or classifier updates are available) -->
       <div id="update-banner-wrap" class="update-banner-wrap" hidden>

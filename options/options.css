@@ -2068,3 +2068,70 @@ body {
 .donate-panel-body {
   padding-top: 10px;
 }
+
+
+/* ============================================================================
+   NATIVE HOST DISCONNECTED CALLOUT BANNER
+   ============================================================================ */
+.host-callout-banner {
+  margin-top: 4px;
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm, 10px);
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  animation: fvf-callout-fade-in 0.2s ease-out;
+}
+
+.host-callout-banner[hidden] {
+  display: none !important;
+}
+
+@keyframes fvf-callout-fade-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.host-callout-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.host-callout-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.7);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.host-callout-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #fca5a5;
+  letter-spacing: 0.01em;
+}
+
+.host-callout-desc {
+  margin: 0 0 12px 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary, #cbd5e1);
+  line-height: 1.45;
+}
+
+.host-callout-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.host-callout-actions .btn {
+  font-size: 0.82rem;
+  padding: 6px 14px;
+}

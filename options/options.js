@@ -427,6 +427,11 @@ function updateHeaderStatus() {
       statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
     }
   }
+
+  const calloutEl = document.getElementById('host-disconnected-callout');
+  if (calloutEl) {
+    calloutEl.hidden = isHostConnected;
+  }
 }
 
 function setRunState(isLoading, activeCount = 0) {
@@ -2917,7 +2922,39 @@ function initNavButtonsAndHostUpdater() {
       }
     }
     updateHeaderStatus();
+    try {
+      localStorage.setItem('fvf_last_host_connected', String(isHostConnected));
+      if (ext.storage && ext.storage.local) {
+        ext.storage.local.set({ fvf_last_host_connected: isHostConnected }).catch(() => {});
+      }
+    } catch (_) {}
     await refreshPowerStatus();
+  }
+
+  const calloutSetupBtn = document.getElementById('callout-setup-host-btn');
+  if (calloutSetupBtn) {
+    calloutSetupBtn.addEventListener('click', () => {
+      ext.runtime.sendMessage({ type: 'OPEN_ONBOARDING' }).catch(() => {
+        if (ext.tabs && ext.tabs.create) {
+          ext.tabs.create({ url: ext.runtime.getURL('docs/index.html?screen=1') });
+        }
+      });
+    });
+  }
+
+  const calloutRecheckBtn = document.getElementById('callout-recheck-host-btn');
+  if (calloutRecheckBtn) {
+    calloutRecheckBtn.addEventListener('click', async () => {
+      calloutRecheckBtn.disabled = true;
+      calloutRecheckBtn.textContent = 'Checking…';
+      try {
+        await refreshHostStatus();
+        await fetchModels({ forceUpdateCheck: false });
+      } finally {
+        calloutRecheckBtn.disabled = false;
+        calloutRecheckBtn.textContent = 'Check Connection';
+      }
+    });
   }
 
   const reconnectBtn = document.getElementById('reconnect-host-btn');

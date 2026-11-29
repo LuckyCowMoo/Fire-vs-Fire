@@ -543,28 +543,6 @@ class BaseClassifier(ABC):
                   <div class="flame-status-label">Currently analysing content</div>
                 </div>
               </div>
-
-              <!-- Yellow -->
-              <div class="flame-status-card status-yellow">
-                <div class="flame-icon-wrap">
-                  <img src="./assets/icon-yellow.svg" alt="Yellow Flame" class="flame-status-icon" />
-                </div>
-                <div class="flame-meta">
-                  <div class="flame-status-badge badge-yellow">Yellow</div>
-                  <div class="flame-status-label">Currently loading model</div>
-                </div>
-              </div>
-
-              <!-- Gray -->
-              <div class="flame-status-card status-gray">
-                <div class="flame-icon-wrap">
-                  <img src="./assets/icon-gray.svg" alt="Gray Flame" class="flame-status-icon" />
-                </div>
-                <div class="flame-meta">
-                  <div class="flame-status-badge badge-gray">Gray</div>
-                  <div class="flame-status-label">Paused</div>
-                </div>
-              </div>
             </div>
 
             <p class="guide-p">
@@ -622,16 +600,6 @@ class BaseClassifier(ABC):
               In order to help improve AI detection, you can choose to opt in to report when FvF models have made mistakes whilst detecting AI. Using this feature will enable a right-click option on your mouse to contribute to a public Hugging Face dataset. This will require 3 min of setup as you need an HF account and token; choosing to contribute to this dataset is the only time any data will ever leave your device.
             </p>
           </article>
-
-          <!-- Guide Navigation Footer -->
-          <footer class="guide-footer-nav">
-            <button type="button" class="btn-fire-secondary" id="back-to-step2-btn">
-              <span>&larr; Back to Models</span>
-            </button>
-            <button type="button" class="btn-fire" id="finish-setup-btn">
-              <span>Proceed to Browsing &rarr;</span>
-            </button>
-          </footer>
 
         </div>
       </section>

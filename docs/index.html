@@ -1,553 +1,2473 @@
-<!doctype html>
-<html lang="en" data-fvf-onboarding="true">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Fire vs Fire — Local AI Detection &amp; Setup</title>
-    <link rel="icon" type="image/svg+xml" href="./assets/icon-red.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="stylesheet" href="./styles.css?v=2.2.0" />
-  </head>
-  <body>
-    <!-- Interactive Ember Canvas -->
-    <canvas id="ember-webgl-canvas" aria-hidden="true"></canvas>
-
-    <div class="site-shell">
-      <!-- ==================================================================
-           SCREEN 1: INSTALL NATIVE HOST (HARDWARE-ACCELERATED AI ENVIRONMENT)
-           ================================================================== -->
-      <section class="wizard-screen active" id="screen-1" data-screen="1">
-        <div class="screen-header">
-          <h1 class="display-title">Install the Local Native Host</h1>
-          <p class="lead-subtitle">
-            You’ve installed the <strong>Fire vs Fire</strong> browser extension! Next, install the
-            <strong>Native Host</strong>—the local environment where AI classification actually happens.
-          </p>
-        </div>
-
-        <div class="glass-card-3d native-hero-card" data-tilt style="max-width: 820px;">
-          <div id="native-why-section">
-            <h2 style="font-size: 1.45rem; font-weight: 800; margin-bottom: 12px;">
-              Why is the Native Host separate from the browser?
-            </h2>
-            <p style="color: var(--text-secondary); margin-bottom: 24px; font-size: 1.05rem; line-height: 1.6;">
-              Web browsers run inside a restricted sandbox with limited hardware access. Real AI classification needs direct hardware &amp; GPU acceleration to run fast enough to keep up with live web browsing.
-            </p>
-          </div>
-
-          <!-- Post-download step-by-step instructions (revealed after clicking download) -->
-          <div id="native-install-instructions" style="display: none;">
-            <h2 style="font-size: 1.35rem; font-weight: 800; margin-bottom: 16px; color: #ffb38a;">
-              How to Install in File Explorer (2 Quick Steps)
-            </h2>
-            <div style="display: flex; flex-direction: column; gap: 14px; margin-bottom: 22px;">
-              <div style="display: flex; gap: 14px; align-items: flex-start; background: rgba(255,255,255,0.03); padding: 14px 18px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.08);">
-                <div style="background: rgba(255,98,24,0.25); color: #ff8a3d; font-weight: 800; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 0.95rem;">1</div>
-                <div>
-                  <strong style="color: #ffffff; font-size: 1rem;">Extract the downloaded ZIP</strong>
-                  <div style="color: var(--text-secondary); font-size: 0.9rem; margin-top: 4px; line-height: 1.5;">
-                    Open your <code>Downloads</code> folder, right-click <code>FireVsFire-NativeHost.zip</code>, and choose <strong>Extract All…</strong>.
-                  </div>
-                </div>
-              </div>
-
-              <div style="display: flex; gap: 14px; align-items: flex-start; background: rgba(255,255,255,0.03); padding: 14px 18px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.08);">
-                <div style="background: rgba(255,98,24,0.25); color: #ff8a3d; font-weight: 800; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 0.95rem;">2</div>
-                <div>
-                  <strong style="color: #ffffff; font-size: 1rem;">Double-click <code>Install-FireVsFire-NativeHost.bat</code></strong>
-                  <div style="color: var(--text-secondary); font-size: 0.9rem; margin-top: 4px; line-height: 1.5;">
-                    Inside the extracted folder, double-click <strong>Install-FireVsFire-NativeHost.bat</strong> in File Explorer.
+<!doctype html>
 
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Live detection status callout -->
-            <div id="native-live-status-box" style="padding: 14px 18px; border-radius: 14px; background: rgba(255, 140, 0, 0.1); border: 1px solid rgba(255, 140, 0, 0.35); display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 22px;">
-              <div style="display: flex; align-items: center; gap: 12px;">
-                <span id="native-pulse-icon" class="native-status-spinner" aria-hidden="true"></span>
-                <div>
-                  <div id="native-status-heading" style="font-weight: 700; color: #ffb020; font-size: 0.98rem;">Waiting for Native Host connection…</div>
-                  <div id="native-status-detail" style="font-size: 0.84rem; color: var(--text-secondary); margin-top: 2px;">
-                    Keep this tab open. As soon as the installer completes, this page will automatically advance!
-                  </div>
-                </div>
-              </div>
-              <button type="button" class="btn-ember-outline" id="check-connection-btn" style="padding: 8px 16px; font-size: 0.84rem; white-space: nowrap;">
-                ↻ Check Now
-              </button>
-            </div>
-          </div>
-
-          <div style="display: flex; flex-direction: column; gap: 14px;">
-            <div class="native-action-bar">
-              <a
-                href="https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/FireVsFire-NativeHost.zip"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="btn-fire"
-                id="download-native-host-btn"
-              >
-                <span>Download Native Host</span>
-              </a>
-              <button type="button" class="btn-ember-outline" id="skip-to-models-btn">
-                <span>Choose Models →</span>
-              </button>
-            </div>
-            <div id="native-not-connected-hint" style="font-size: 0.84rem; color: #ff9d66; display: none;">
-              ⚠️ Native Host must be installed and connected before proceeding to model downloads.
-              <a href="#" id="force-proceed-models-btn" style="color: #ffc299; text-decoration: underline; margin-left: 8px;">Already installed? Choose Models →</a>
-            </div>
-            <div>
-              <a
-                href="https://github.com/LuckyCowMoo/Fire-vs-Fire"
-                target="_blank"
-                rel="noopener noreferrer"
-                style="font-size: 0.88rem; color: #ffb38a; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;"
-              >
-                View Source on GitHub ↗
-              </a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ==================================================================
-           SCREEN 2: 4 MODALITY QUADRANTS (FIRST-PARTY CLASSIFIER SELECTOR)
-           ================================================================== -->
-      <section class="wizard-screen" id="screen-2" data-screen="2">
-        <div class="screen-header" style="margin-bottom: 24px;">
-          <h1 class="display-title" style="margin-bottom: 4px;">Download Your Classifiers</h1>
-          <p style="color: var(--text-secondary); font-size: 0.9rem; margin: 8px auto 0; max-width: 780px; line-height: 1.55;">The Fire vs Fire browser extension uses modular "classifiers". These are small AI models that run on your own computer to determine the origin or contents of media in your browser. I have developed many classifier iterations trying to make the most accurate model possible, and will continue to do so going forward. You can use this screen to view the current published classifiers. In the future, I may put multiple power levels of models here, for computers with more or less capabilities. Video and audio classifiers are coming soon.</p>
-        </div>
-
-        <!-- 4 Modality Quadrants Grid (Populated dynamically from official_models.json) -->
-        <div class="quadrants-grid" id="modality-quadrants-container">
-          <!-- Quadrants rendered dynamically by app.js -->
-        </div>
-
-        <!-- FvF Bellows Launch Banner -->
-        <div class="glass-card-3d" style="padding: 20px 26px; margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; border: 1px solid rgba(52, 211, 153, 0.35); background: linear-gradient(135deg, rgba(16, 42, 30, 0.65), rgba(22, 9, 6, 0.72));">
-          <div style="max-width: 720px;">
-            <div style="font-weight: 800; font-size: 1.08rem; color: #6ee7b7; margin-bottom: 4px;">Make Your Own Classifier (FvF Bellows)</div>
-            <div style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;">Fire vs Fire is designed to be modular. If you know how to train AIs, you are encouraged to make your own, but for those who don&apos;t, you can use Bellows to forge a small custom AI locally on your computer with no code. Using this, you can filter out any specific content you want like spiders, clowns, deep oceans, hate speech, or other content.</div>
-          </div>
-          <button type="button" class="btn-fire" id="open-bellows-hub-btn" style="background: linear-gradient(135deg, #10b981, #059669); box-shadow: 0 8px 26px rgba(16, 185, 129, 0.32);"><span>Open FvF Bellows &rarr;</span></button>
-        </div>
-
-        <!-- Expandable Developer Guide: Build Your Own Classifier with Full BaseClassifier API -->
-        <details class="glass-card-3d byo-classifier-card">
-          <summary>
-            <span>Want to build your own classifier? I encourage you to try!</span>
-            <span style="font-size: 0.82rem; color: #ffb38a;">BaseClassifier API ▾</span>
-          </summary>
-          <pre class="code-block-ember"><code id="base-classifier-code">from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional, Set
-from pathlib import Path
-import sys
-
-class BaseClassifier(ABC):
-    REQUIRED_PACKAGES: List[str] = []
-
-    def __init__(self, model_path: Optional[Path] = None):
-        self.model_path = model_path
-        self.model = None
-        self.device = None
-        self._is_loaded = False
-
-    @abstractmethod
-    def get_supported_modalities(self) -> Set[str]:
-        """Return supported modalities: {'image'}, {'text'}, {'audio'}, or {'video'}."""
-        pass
-
-    @abstractmethod
-    def load_model(self) -> tuple[bool, Optional[str]]:
-        """Load weights onto device. Return (success: bool, error_reason: Optional[str])."""
-        pass
-
-    @abstractmethod
-    def preprocess_batch(self, inputs: List[Any], modality: str) -> tuple[Any, List[int]]:
-        """Preprocess inputs for inference. Return (batch_tensor, valid_indices)."""
-        pass
-
-    @abstractmethod
-    def classify_batch(self, batch_tensor: Any) -> List[float]:
-        """Run model inference. Return List of scores in [0.0, 1.0], or -1.0 for error."""
-        pass
-
-    @abstractmethod
-    def get_device_info(self) -> Dict[str, Any]:
-        """Return dict with keys: 'device', 'name', 'backend' (e.g. CUDA, DirectML, CPU)."""
-        pass
-
-    @abstractmethod
-    def get_model_name(self) -> str:
-        """Return human-readable model name."""
-        pass
-
-    def get_label(self) -> str:
-        """Human-readable badge label (e.g. 'AI generated', 'Spider')."""
-        return "AI generated"
-
-    def is_loaded(self) -> bool:
-        """Check if model is currently loaded in memory."""
-        return self._is_loaded
-
-    def unload_model(self):
-        """Unload model from memory for resource efficiency."""
-        self.model = None
-        self._is_loaded = False
-
-    def process_batch(self, inputs: List[Any], modality: str) -> List[float]:
-        """Convenience method combining load_model, preprocess_batch, and classify_batch."""
-        if not self.is_loaded():
-            success, _ = self.load_model()
-            if not success:
-                return [-1.0] * len(inputs)
-        batch_tensor, valid_indices = self.preprocess_batch(inputs, modality)
-        if not valid_indices:
-            return [-1.0] * len(inputs)
-        scores = self.classify_batch(batch_tensor)
-        results = [-1.0] * len(inputs)
-        for idx, score in zip(valid_indices, scores):
-            results[idx] = score
-        return results
-
-    def _log_to_stderr(self, message: str) -> None:
-        """Safe stderr logging to avoid corrupting native messaging JSON on stdout."""
-        try:
-            print(message, file=sys.stderr, flush=True)
-        except Exception:
-            pass</code></pre>
-        </details>
-
-        <div
-          class="glass-card-3d"
-          style="padding: 22px 28px; display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;"
-        >
-          <div>
-            <div style="font-weight: 800; font-size: 1.05rem;" id="selected-models-summary">
-              Installed Classifiers
-            </div>
-            <div style="font-size: 0.84rem; color: var(--text-secondary);" id="download-overall-status">
-              Download or uninstall classifiers directly on the tiles above.
-            </div>
-          </div>
-
-          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-            <button type="button" class="btn-ember-outline" id="back-to-step1-btn">
-              ← Back
-            </button>
-            <button type="button" class="btn-fire" id="download-and-continue-btn">
-              <span>Continue to Detection →</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- ==================================================================
-           SCREEN 3: FORUM KNOWLEDGE BASE & SYSTEM ARCHITECTURE GUIDE
-           ================================================================== -->
-      <section class="wizard-screen" id="screen-3" data-screen="3">
-        <div class="screen-header">
-          <div class="forum-pinned-badge">
-            <span>📌 Pinned Knowledge Base • Core Architecture &amp; Extension Guide</span>
-          </div>
-          <h1 class="display-title" style="margin-top: 8px;">Fire vs Fire: Inside the Engine</h1>
-          <p class="lead-subtitle">
-            A deep-dive technical overview of how the Browser Extension and Native Host work together to classify web content with zero telemetry.
-          </p>
-        </div>
-
-        <div class="forum-wrapper">
-          <!-- Author / Community Thread Header -->
-          <div class="glass-card-3d forum-author-card" data-tilt>
-            <div class="forum-author-left">
-              <div class="forum-avatar-flame">
-                <img src="./assets/icon.svg" alt="Lead Architect" />
-              </div>
-              <div class="forum-author-info">
-                <div class="forum-author-name">
-                  <span>LuckyCowMoo</span>
-                  <span class="forum-badge-verified">Lead Architect</span>
-                </div>
-                <div class="forum-post-meta">
-                  <span>Knowledge Base Thread #1</span> • 
-                  <span>~5 min read</span> • 
-                  <span>Fire vs Fire v2.2 Architecture</span>
-                </div>
-              </div>
-            </div>
-            <div class="forum-tags-group">
-              <span class="forum-pill-tag">#LocalGPU</span>
-              <span class="forum-pill-tag">#ZeroTelemetry</span>
-              <span class="forum-pill-tag">#DynamicPrioritization</span>
-            </div>
-          </div>
-
-          <!-- Thread 1: Dual Architecture -->
-          <article class="glass-card-3d forum-thread-card" data-tilt>
-            <div class="forum-thread-header">
-              <span class="forum-topic-chip">01</span>
-              <div>
-                <h2 class="forum-thread-title">The Dual Architecture: Why an Extension + Native Host?</h2>
-                <span class="forum-thread-sub">Solving the browser sandboxing and compute limits</span>
-              </div>
-            </div>
-            <div class="forum-thread-body">
-              <p>
-                People often ask: <em>"Why do I need to download a local Python server? Why can't a browser extension just classify everything directly in JavaScript?"</em>
-              </p>
-              <p>
-                The answer comes down to silicon and sandboxing. Modern state-of-the-art vision models (such as <strong>Heimdall 04</strong>, 24-channel FFT forensic nets, and ConvNeXt-Base backbones) require hundreds of megabytes of neural parameters and billions of floating-point operations.
-              </p>
-              <p>
-                Browser extensions operate inside isolated JavaScript Web Workers. These environments are strictly memory-capped (typically 2 to 4 GB shared across all browser tabs) and are strictly barred by browser security from accessing low-level hardware handles—like NVIDIA Tensor Cores, CUDA device streams, or AMD DirectML pipelines. Running models inside the browser would instantly freeze tabs, exhaust RAM, and stutter user scrolling.
-              </p>
-              <div class="forum-callout-box">
-                <strong>⚡ The Two-Halves Solution:</strong>
-                <ul class="forum-bullets">
-                  <li><strong>The Browser Extension (The Eyes):</strong> Scans the DOM as pages render, intercepts visible images and paragraphs, applies visual styling (hover blurs, border glows, info badges), and manages user preferences.</li>
-                  <li><strong>The Native Inference Host (The Brain):</strong> A lightweight, standalone Python engine running natively on your operating system. It interfaces directly with your GPU (CUDA, DirectML, MPS) or CPU, holding models warm in memory for instantaneous matrix math.</li>
-                  <li><strong>Native Messaging Bridge:</strong> The browser and the host communicate locally via standard OS pipes (<code>stdin</code> / <code>stdout</code>) in structured JSON packets—fast, private, and requiring zero network overhead.</li>
-                </ul>
-              </div>
-            </div>
-          </article>
-
-          <!-- Thread 2: Zero-Internet Privacy Guarantee -->
-          <article class="glass-card-3d forum-thread-card" data-tilt>
-            <div class="forum-thread-header">
-              <span class="forum-topic-chip">02</span>
-              <div>
-                <h2 class="forum-thread-title">The Zero-Internet Privacy Guarantee</h2>
-                <span class="forum-thread-sub">100% on-device processing: what you browse never leaves your PC</span>
-              </div>
-            </div>
-            <div class="forum-thread-body">
-              <p>
-                In an era where most AI tools send user data, prompts, and photos to cloud data centers for processing, <strong>Fire vs Fire takes an uncompromising stance on privacy:</strong>
-              </p>
-              <ul class="forum-bullets">
-                <li><strong>No Cloud Roundtrips:</strong> Every single classification happens strictly inside your computer's RAM and GPU.</li>
-                <li><strong>Zero Inbound Ports &amp; Zero Outbound Sockets:</strong> The Native Host has zero network listening sockets. During classification, it does not send telemetry, ping analytics servers, or transmit your visited URLs.</li>
-                <li><strong>Air-Gapped Safety:</strong> If you unplug your Ethernet cable or disconnect from Wi-Fi, Fire vs Fire continues to classify web images and text without missing a beat.</li>
-                <li><strong>Encrypted Pipeline:</strong> Even when transferring images from the browser to the local Python host, data flows purely through your operating system's local memory IPC pipes.</li>
-              </ul>
-            </div>
-          </article>
-
-          <!-- Thread 3: Dynamic Prioritization & The Streaming Pipeline -->
-          <article class="glass-card-3d forum-thread-card" data-tilt>
-            <div class="forum-thread-header">
-              <span class="forum-topic-chip">03</span>
-              <div>
-                <h2 class="forum-thread-title">Dynamic Prioritization &amp; Single-Item Streaming</h2>
-                <span class="forum-thread-sub">How Fire vs Fire eliminates lag and stale queue bottlenecks</span>
-              </div>
-            </div>
-            <div class="forum-thread-body">
-              <p>
-                Early prototypes collected images into static batches (e.g., 16 items) and waited for the batch to fill before dispatching. However, in real-world browsing—especially when rapidly switching between tabs or scrolling social feeds—static batches create massive latency. When you switch tabs, the old queue continues churning through images you aren't even looking at!
-              </p>
-              <p>
-                Our <strong>Dynamic Prioritization Engine (v2.2)</strong> introduces a smart 3-tier priority schedule:
-              </p>
-              <div class="forum-priority-grid">
-                <div class="priority-card p0">
-                  <span class="priority-label">Priority 0 • Immediate</span>
-                  <strong>Active Viewport</strong>
-                  <p>Content directly visible on your physical screen right now. These items jump to the front of the queue and are classified instantly.</p>
-                </div>
-                <div class="priority-card p1">
-                  <span class="priority-label">Priority 1 • Background</span>
-                  <strong>Offscreen Fold</strong>
-                  <p>Content located below the fold is queued asynchronously. As you scroll downward, it is already tagged before you reach it.</p>
-                </div>
-                <div class="priority-card p2">
-                  <span class="priority-label">Priority 2 • Auto-Purge</span>
-                  <strong>Inactive Tabs</strong>
-                  <p>If you switch to another browser tab or navigate away, pending tasks from the previous page are instantly dropped so hardware is never wasted.</p>
-                </div>
-              </div>
-              <p style="margin-top: 14px;">
-                Additionally, individual large media payloads are dynamically sliced into safe chunks beneath the 1 MB Native Messaging packet limit and reconstructed seamlessly on the other side.
-              </p>
-            </div>
-          </article>
-
-          <!-- Thread 4: Sub-Millisecond RAM Content Cache -->
-          <article class="glass-card-3d forum-thread-card" data-tilt>
-            <div class="forum-thread-header">
-              <span class="forum-topic-chip">04</span>
-              <div>
-                <h2 class="forum-thread-title">Sub-Millisecond In-RAM Content Caching</h2>
-                <span class="forum-thread-sub">Eliminating redundant neural forward passes</span>
-              </div>
-            </div>
-            <div class="forum-thread-body">
-              <p>
-                Modern websites reuse the same assets repeatedly: author avatars on forum threads, website brand logos, navigation buttons, and viral memes shared across multiple posts.
-              </p>
-              <p>
-                Fire vs Fire incorporates an in-memory <strong>LRU Content Cache</strong> inside the Native Host:
-              </p>
-              <ul class="forum-bullets">
-                <li>Upon arrival, each media payload is hashed with a high-throughput perceptual checksum.</li>
-                <li>If the hash matches an item classified earlier in your session, the Native Host bypasses the neural forward pass entirely and returns the cached probability in <strong>under 0.5 milliseconds</strong>.</li>
-                <li>This reduces GPU thermals, prevents unnecessary battery consumption, and ensures instantaneous tagging on frequently visited domains.</li>
-              </ul>
-            </div>
-          </article>
-
-          <!-- Thread 5: Power & Battery Management -->
-          <article class="glass-card-3d forum-thread-card" data-tilt>
-            <div class="forum-thread-header">
-              <span class="forum-topic-chip">05</span>
-              <div>
-                <h2 class="forum-thread-title">Battery Awareness &amp; Thermal Efficiency</h2>
-                <span class="forum-thread-sub">Intelligent power policies for laptop users</span>
-              </div>
-            </div>
-            <div class="forum-thread-body">
-              <p>
-                High-end deep learning inference can draw noticeable power on mobile devices. Fire vs Fire provides native power awareness directly integrated into the master switch:
-              </p>
-              <ul class="forum-bullets">
-                <li><strong>AC Power Detection:</strong> The Native Host queries Windows Kernel / OS power APIs to detect whether your laptop is plugged into the wall or running on battery.</li>
-                <li><strong>"Only when plugged in":</strong> Toggle this sub-button to automatically pause classification whenever you unplug, preserving battery for browsing.</li>
-                <li><strong>"Pause below threshold":</strong> Set a safety threshold (e.g. 20%). If your battery dips below this level, Fire vs Fire gently stands down until recharged.</li>
-                <li><strong>"Keep the Engine Warm":</strong> Unlike command-line scripts that reboot Python and reload 200 MB model weights for every image, Fire vs Fire keeps the neural engine warm in memory while browsing, preventing disk thrashing and high CPU initialization spikes.</li>
-              </ul>
-            </div>
-          </article>
-
-          <!-- Thread 6: Troubleshooting & Common Questions -->
-          <article class="glass-card-3d forum-thread-card" data-tilt>
-            <div class="forum-thread-header">
-              <span class="forum-topic-chip">06</span>
-              <div>
-                <h2 class="forum-thread-title">Frequently Asked Questions &amp; Troubleshooting</h2>
-                <span class="forum-thread-sub">Quick answers to common questions</span>
-              </div>
-            </div>
-            <div class="forum-thread-body">
-              <div class="forum-faq-item">
-                <strong>Q: What do the toolbar flame icons and counters mean?</strong>
-                <p>
-                  A <strong>green flame with a counter</strong> means active scanning is in progress (the counter indicates remaining items). A <strong>red flame</strong> means the local AI host is connected, healthy, idle, and standing by. A <strong>muted flame</strong> means the Native Host is disconnected.
-                </p>
-              </div>
-              <div class="forum-faq-item">
-                <strong>Q: How do I test if my Native Host is working?</strong>
-                <p>
-                  Click the flame icon in your browser bar, select <strong>Options</strong>, open the <strong>Advanced</strong> panel, and click <strong>⚡ Test Connection</strong>. It will ping the native host and report your GPU/CPU device info.
-                </p>
-              </div>
-              <div class="forum-faq-item">
-                <strong>Q: Can I build my own custom classifiers?</strong>
-                <p>
-                  Yes! Fire vs Fire is fully extensible. Any Python script inheriting from <code>BaseClassifier</code> placed in <code>native/classifiers/</code> is automatically discovered and loaded into the Options category selector.
-                </p>
-              </div>
-            </div>
-          </article>
-
-          <!-- Forum Helpful Bar & Navigation -->
-          <div class="forum-nav-footer">
-            <button type="button" class="btn-ember-outline" id="back-to-step2-btn">
-              ← Back to Classifiers
-            </button>
-            <div class="forum-helpful-pill" id="forum-helpful-btn" role="button" tabindex="0">
-              <span class="helpful-thumb">👍</span>
-              <span>Helpful Guide (42)</span>
-            </div>
-            <button type="button" class="btn-fire" id="finish-setup-btn">
-              <span>Proceed to Browsing →</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- ==================================================================
-           SCREEN 4: FINAL READY PAGE + OPTIONAL KO-FI SUPPORT
-           ================================================================== -->
-      <section class="wizard-screen" id="screen-4" data-screen="4">
-        <div class="glass-card-3d ready-hero-card" data-tilt>
-          <div class="ready-check-orb" style="background: transparent; border: none; box-shadow: none;">
-            <img src="./assets/icon.svg" alt="Fire vs Fire Logo" style="width: 76px; height: 76px; object-fit: contain;" />
-          </div>
-          <h1 class="display-title" style="margin-bottom: 14px;">
-            Fire vs Fire is now ready to go, you can close this page
-          </h1>
-          <p class="lead-subtitle" style="max-width: 700px; margin: 0 auto;" id="final-ready-summary">
-            Your extension is ready to scan. Open any website to see Fire vs Fire classify content locally on your hardware.
-          </p>
-          <div style="margin-top: 24px; display: flex; justify-content: center; gap: 14px; flex-wrap: wrap;">
-            <a href="./feed.html" class="btn-fire" style="display: inline-flex;">
-              <span>🧪 Test Extension on Sample Feed →</span>
-            </a>
-            <button type="button" class="btn-ember-outline" id="goto-guide-btn" style="display: inline-flex;">
-              <span>📖 Extension &amp; Host Guide</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Optional Ko-fi Support Card with Explicit Non-Paywall Guarantee -->
-        <div class="glass-card-3d kofi-support-card" data-tilt>
-          <div>
-            <h2 style="font-size: 1.65rem; font-weight: 800; margin-bottom: 14px;">
-              Help support Me &amp; my projects
-            </h2>
-            <p style="color: var(--text-secondary); font-size: 0.98rem; line-height: 1.6; margin-bottom: 16px;">
-              Fire vs Fire and all first-party models (Heimdall V2, Spider, and the upcoming Mímir , Huginn , and Bragi) are built independently and given to the community for free.
-            </p>
-
-            <div class="ethical-pledge-box" style="margin-bottom: 16px;">
-              <strong>💚 100% Free Forever — Zero Paywalls:</strong><br />
-              Making a donation on Ko-fi is purely optional to support me and my future projects. Making a payment will not unlock any additional features, models, or higher speeds.
-            </div>
-
-            <div style="margin-top: 22px;">
-              <a
-                href="https://luckycowmoo.github.io/simple-page/"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="btn-fire"
-                style="display: inline-flex;"
-              >
-                <span>Check out my other projects</span>
-              </a>
-            </div>
-          </div>
-
-          <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%;">
-            <iframe
-              id="kofiframe"
-              src="https://ko-fi.com/leaharmstrong/?hidefeed=true&widget=true&embed=true"
-              style="border: none; width: 100%; max-width: 320px; height: 520px; background: #ffffff; border-radius: 18px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);"
-              title="Support Leah Armstrong"
-              loading="lazy"
-            ></iframe>
-            <a
-              href="https://ko-fi.com/leaharmstrong"
-              target="_blank"
-              rel="noopener noreferrer"
-              style="margin-top: 10px; font-size: 0.8rem; color: #ffb38a; text-decoration: underline;"
-            >
-              Open Ko-fi in new tab ↗
-            </a>
-          </div>
-        </div>
-      </section>
-    </div>
-
-    <script src="./app.js?v=2.2.3"></script>
-  </body>
-</html>
+<html lang="en" data-fvf-onboarding="true">
+
+  <head>
+
+    <meta charset="utf-8" />
+
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Fire vs Fire — Local AI Detection &amp; Setup</title>
+
+    <link rel="icon" type="image/svg+xml" href="./assets/icon-red.svg" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+
+    <link
+
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap"
+
+      rel="stylesheet"
+
+    />
+
+    <link rel="stylesheet" href="./styles.css?v=2.2.0" />
+
+  </head>
+
+  <body>
+
+    <!-- Interactive Ember Canvas -->
+
+    <canvas id="ember-webgl-canvas" aria-hidden="true"></canvas>
+
+
+
+    <div class="site-shell">
+
+      <!-- ==================================================================
+
+           SCREEN 1: INSTALL NATIVE HOST (HARDWARE-ACCELERATED AI ENVIRONMENT)
+
+           ================================================================== -->
+
+      <section class="wizard-screen active" id="screen-1" data-screen="1">
+
+        <div class="screen-header">
+
+          <h1 class="display-title">Install the Local Native Host</h1>
+
+          <p class="lead-subtitle">
+
+            You’ve installed the <strong>Fire vs Fire</strong> browser extension! Next, install the
+
+            <strong>Native Host</strong>—the local environment where AI classification actually happens.
+
+          </p>
+
+        </div>
+
+
+
+        <div class="glass-card-3d native-hero-card" data-tilt style="max-width: 820px;">
+
+          <div id="native-why-section">
+
+            <h2 style="font-size: 1.45rem; font-weight: 800; margin-bottom: 12px;">
+
+              Why is the Native Host separate from the browser?
+
+            </h2>
+
+            <p style="color: var(--text-secondary); margin-bottom: 24px; font-size: 1.05rem; line-height: 1.6;">
+
+              Web browsers run inside a restricted sandbox with limited hardware access. Real AI classification needs direct hardware &amp; GPU acceleration to run fast enough to keep up with live web browsing.
+
+            </p>
+
+          </div>
+
+
+
+          <!-- Post-download step-by-step instructions (revealed after clicking download) -->
+
+          <div id="native-install-instructions" style="display: none;">
+
+            <h2 style="font-size: 1.35rem; font-weight: 800; margin-bottom: 16px; color: #ffb38a;">
+
+              How to Install in File Explorer (2 Quick Steps)
+
+            </h2>
+
+            <div style="display: flex; flex-direction: column; gap: 14px; margin-bottom: 22px;">
+
+              <div style="display: flex; gap: 14px; align-items: flex-start; background: rgba(255,255,255,0.03); padding: 14px 18px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.08);">
+
+                <div style="background: rgba(255,98,24,0.25); color: #ff8a3d; font-weight: 800; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 0.95rem;">1</div>
+
+                <div>
+
+                  <strong style="color: #ffffff; font-size: 1rem;">Extract the downloaded ZIP</strong>
+
+                  <div style="color: var(--text-secondary); font-size: 0.9rem; margin-top: 4px; line-height: 1.5;">
+
+                    Open your <code>Downloads</code> folder, right-click <code>FireVsFire-NativeHost.zip</code>, and choose <strong>Extract All…</strong>.
+
+                  </div>
+
+                </div>
+
+              </div>
+
+
+
+              <div style="display: flex; gap: 14px; align-items: flex-start; background: rgba(255,255,255,0.03); padding: 14px 18px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.08);">
+
+                <div style="background: rgba(255,98,24,0.25); color: #ff8a3d; font-weight: 800; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 0.95rem;">2</div>
+
+                <div>
+
+                  <strong style="color: #ffffff; font-size: 1rem;">Double-click <code>Install-FireVsFire-NativeHost.bat</code></strong>
+
+                  <div style="color: var(--text-secondary); font-size: 0.9rem; margin-top: 4px; line-height: 1.5;">
+
+                    Inside the extracted folder, double-click <strong>Install-FireVsFire-NativeHost.bat</strong> in File Explorer.
+
+
+                  </div>
+
+                </div>
+
+              </div>
+
+            </div>
+
+
+
+            <!-- Live detection status callout -->
+
+            <div id="native-live-status-box" style="padding: 14px 18px; border-radius: 14px; background: rgba(255, 140, 0, 0.1); border: 1px solid rgba(255, 140, 0, 0.35); display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 22px;">
+
+              <div style="display: flex; align-items: center; gap: 12px;">
+
+                <span id="native-pulse-icon" class="native-status-spinner" aria-hidden="true"></span>
+
+                <div>
+
+                  <div id="native-status-heading" style="font-weight: 700; color: #ffb020; font-size: 0.98rem;">Waiting for Native Host connection…</div>
+
+                  <div id="native-status-detail" style="font-size: 0.84rem; color: var(--text-secondary); margin-top: 2px;">
+
+                    Keep this tab open. As soon as the installer completes, this page will automatically advance!
+
+                  </div>
+
+                </div>
+
+              </div>
+
+              <button type="button" class="btn-ember-outline" id="check-connection-btn" style="padding: 8px 16px; font-size: 0.84rem; white-space: nowrap;">
+
+                ↻ Check Now
+
+              </button>
+
+            </div>
+
+          </div>
+
+
+
+          <div style="display: flex; flex-direction: column; gap: 14px;">
+
+            <div class="native-action-bar">
+
+              <a
+
+                href="https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/FireVsFire-NativeHost.zip"
+
+                target="_blank"
+
+                rel="noopener noreferrer"
+
+                class="btn-fire"
+
+                id="download-native-host-btn"
+
+              >
+
+                <span>Download Native Host</span>
+
+              </a>
+
+              <button type="button" class="btn-ember-outline" id="skip-to-models-btn">
+
+                <span>Choose Models →</span>
+
+              </button>
+
+            </div>
+
+            <div id="native-not-connected-hint" style="font-size: 0.84rem; color: #ff9d66; display: none;">
+
+              ⚠️ Native Host must be installed and connected before proceeding to model downloads.
+
+              <a href="#" id="force-proceed-models-btn" style="color: #ffc299; text-decoration: underline; margin-left: 8px;">Already installed? Choose Models →</a>
+
+            </div>
+
+            <div>
+
+              <a
+
+                href="https://github.com/LuckyCowMoo/Fire-vs-Fire"
+
+                target="_blank"
+
+                rel="noopener noreferrer"
+
+                style="font-size: 0.88rem; color: #ffb38a; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;"
+
+              >
+
+                View Source on GitHub ↗
+
+              </a>
+
+            </div>
+
+          </div>
+
+        </div>
+
+      </section>
+
+
+
+      <!-- ==================================================================
+
+           SCREEN 2: 4 MODALITY QUADRANTS (FIRST-PARTY CLASSIFIER SELECTOR)
+
+           ================================================================== -->
+
+      <section class="wizard-screen" id="screen-2" data-screen="2">
+
+        <div class="screen-header" style="margin-bottom: 24px;">
+
+          <h1 class="display-title" style="margin-bottom: 4px;">Download Your Classifiers</h1>
+
+          <p style="color: var(--text-secondary); font-size: 0.9rem; margin: 8px auto 0; max-width: 780px; line-height: 1.55;">The Fire vs Fire browser extension uses modular "classifiers". These are small AI models that run on your own computer to determine the origin or contents of media in your browser. I have developed many classifier iterations trying to make the most accurate model possible, and will continue to do so going forward. You can use this screen to view the current published classifiers. In the future, I may put multiple power levels of models here, for computers with more or less capabilities. Video and audio classifiers are coming soon.</p>
+
+        </div>
+
+
+
+        <!-- 4 Modality Quadrants Grid (Populated dynamically from official_models.json) -->
+
+        <div class="quadrants-grid" id="modality-quadrants-container">
+
+          <!-- Quadrants rendered dynamically by app.js -->
+
+        </div>
+
+
+
+        <!-- FvF Bellows Launch Banner -->
+
+        <div class="glass-card-3d" style="padding: 20px 26px; margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; border: 1px solid rgba(52, 211, 153, 0.35); background: linear-gradient(135deg, rgba(16, 42, 30, 0.65), rgba(22, 9, 6, 0.72));">
+
+          <div style="max-width: 720px;">
+
+            <div style="font-weight: 800; font-size: 1.08rem; color: #6ee7b7; margin-bottom: 4px;">Make Your Own Classifier (FvF Bellows)</div>
+
+            <div style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;">Fire vs Fire is designed to be modular. If you know how to train AIs, you are encouraged to make your own, but for those who don&apos;t, you can use Bellows to forge a small custom AI locally on your computer with no code. Using this, you can filter out any specific content you want like spiders, clowns, deep oceans, hate speech, or other content.</div>
+
+          </div>
+
+          <button type="button" class="btn-fire" id="open-bellows-hub-btn" style="background: linear-gradient(135deg, #10b981, #059669); box-shadow: 0 8px 26px rgba(16, 185, 129, 0.32);"><span>Open FvF Bellows &rarr;</span></button>
+
+        </div>
+
+
+
+        <!-- Expandable Developer Guide: Build Your Own Classifier with Full BaseClassifier API -->
+
+        <details class="glass-card-3d byo-classifier-card">
+
+          <summary>
+
+            <span>Want to build your own classifier? I encourage you to try!</span>
+
+            <span style="font-size: 0.82rem; color: #ffb38a;">BaseClassifier API ▾</span>
+
+          </summary>
+
+          <pre class="code-block-ember"><code id="base-classifier-code">from abc import ABC, abstractmethod
+
+from typing import List, Dict, Any, Optional, Set
+
+from pathlib import Path
+
+import sys
+
+
+
+class BaseClassifier(ABC):
+
+    REQUIRED_PACKAGES: List[str] = []
+
+
+
+    def __init__(self, model_path: Optional[Path] = None):
+
+        self.model_path = model_path
+
+        self.model = None
+
+        self.device = None
+
+        self._is_loaded = False
+
+
+
+    @abstractmethod
+
+    def get_supported_modalities(self) -> Set[str]:
+
+        """Return supported modalities: {'image'}, {'text'}, {'audio'}, or {'video'}."""
+
+        pass
+
+
+
+    @abstractmethod
+
+    def load_model(self) -> tuple[bool, Optional[str]]:
+
+        """Load weights onto device. Return (success: bool, error_reason: Optional[str])."""
+
+        pass
+
+
+
+    @abstractmethod
+
+    def preprocess_batch(self, inputs: List[Any], modality: str) -> tuple[Any, List[int]]:
+
+        """Preprocess inputs for inference. Return (batch_tensor, valid_indices)."""
+
+        pass
+
+
+
+    @abstractmethod
+
+    def classify_batch(self, batch_tensor: Any) -> List[float]:
+
+        """Run model inference. Return List of scores in [0.0, 1.0], or -1.0 for error."""
+
+        pass
+
+
+
+    @abstractmethod
+
+    def get_device_info(self) -> Dict[str, Any]:
+
+        """Return dict with keys: 'device', 'name', 'backend' (e.g. CUDA, DirectML, CPU)."""
+
+        pass
+
+
+
+    @abstractmethod
+
+    def get_model_name(self) -> str:
+
+        """Return human-readable model name."""
+
+        pass
+
+
+
+    def get_label(self) -> str:
+
+        """Human-readable badge label (e.g. 'AI generated', 'Spider')."""
+
+        return "AI generated"
+
+
+
+    def is_loaded(self) -> bool:
+
+        """Check if model is currently loaded in memory."""
+
+        return self._is_loaded
+
+
+
+    def unload_model(self):
+
+        """Unload model from memory for resource efficiency."""
+
+        self.model = None
+
+        self._is_loaded = False
+
+
+
+    def process_batch(self, inputs: List[Any], modality: str) -> List[float]:
+
+        """Convenience method combining load_model, preprocess_batch, and classify_batch."""
+
+        if not self.is_loaded():
+
+            success, _ = self.load_model()
+
+            if not success:
+
+                return [-1.0] * len(inputs)
+
+        batch_tensor, valid_indices = self.preprocess_batch(inputs, modality)
+
+        if not valid_indices:
+
+            return [-1.0] * len(inputs)
+
+        scores = self.classify_batch(batch_tensor)
+
+        results = [-1.0] * len(inputs)
+
+        for idx, score in zip(valid_indices, scores):
+
+            results[idx] = score
+
+        return results
+
+
+
+    def _log_to_stderr(self, message: str) -> None:
+
+        """Safe stderr logging to avoid corrupting native messaging JSON on stdout."""
+
+        try:
+
+            print(message, file=sys.stderr, flush=True)
+
+        except Exception:
+
+            pass</code></pre>
+
+        </details>
+
+
+
+        <div
+
+          class="glass-card-3d"
+
+          style="padding: 22px 28px; display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;"
+
+        >
+
+          <div>
+
+            <div style="font-weight: 800; font-size: 1.05rem;" id="selected-models-summary">
+
+              Installed Classifiers
+
+            </div>
+
+            <div style="font-size: 0.84rem; color: var(--text-secondary);" id="download-overall-status">
+
+              Download or uninstall classifiers directly on the tiles above.
+
+            </div>
+
+          </div>
+
+
+
+          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+
+            <button type="button" class="btn-ember-outline" id="back-to-step1-btn">
+
+              ← Back
+
+            </button>
+
+            <button type="button" class="btn-fire" id="download-and-continue-btn">
+
+              <span>Continue to Detection →</span>
+
+            </button>
+
+          </div>
+
+        </div>
+
+      </section>
+
+
+
+            <!-- ==================================================================
+           SCREEN 3: COMPREHENSIVE USER GUIDE & HOW TO USE FIRE VS FIRE
+           ================================================================== -->
+      <section class="wizard-screen" id="screen-3" data-screen="3">
+        <div class="guide-screen-container">
+
+          <!-- Guide Header -->
+          <header class="guide-header-card">
+            <div class="guide-eyebrow-pill">USER GUIDE &amp; MANUAL</div>
+            <h1 class="guide-main-title">How to Use Fire vs Fire</h1>
+            <p class="guide-main-subtitle">
+              A comprehensive walkthrough of status indicators, master detection, hardware queues, content filtering thresholds, custom categories, modular classifiers, and zero-code model training.
+            </p>
+
+            <!-- Sticky / Quick Jump Navigation Pills -->
+            <nav class="guide-quick-nav" aria-label="Guide section navigation">
+              <a href="#panel-logo" class="guide-nav-pill active">
+                <span class="guide-nav-num">1</span>
+                <span>Toolbar &amp; Logos</span>
+              </a>
+              <a href="#panel-detection" class="guide-nav-pill">
+                <span class="guide-nav-num">2</span>
+                <span>Detection &amp; Power</span>
+              </a>
+              <a href="#panel-filters" class="guide-nav-pill">
+                <span class="guide-nav-num">3</span>
+                <span>Content Filters</span>
+              </a>
+              <a href="#panel-categories" class="guide-nav-pill">
+                <span class="guide-nav-num">4</span>
+                <span>Categories</span>
+              </a>
+              <a href="#panel-classifiers" class="guide-nav-pill">
+                <span class="guide-nav-num">5</span>
+                <span>Classifiers</span>
+              </a>
+              <a href="#panel-bellows" class="guide-nav-pill">
+                <span class="guide-nav-num">6</span>
+                <span>Bellows Trainer</span>
+              </a>
+              <a href="#panel-reporting" class="guide-nav-pill">
+                <span class="guide-nav-num">7</span>
+                <span>Reporting</span>
+              </a>
+            </nav>
+          </header>
+
+          <!-- ============================================================
+               PANEL 1: LOGO & STATUS INDICATORS
+               ============================================================ -->
+          <article class="guide-panel" id="panel-logo" data-mock-focus="mock-sec-logo">
+            <div class="guide-panel-grid">
+              <div class="guide-panel-text">
+                <div class="guide-section-tag">TOOLBAR &amp; STATUS</div>
+                <h2 class="guide-panel-heading">Browser Toolbar Logo &amp; Status Indicators</h2>
+                
+                <p class="guide-lead-p">
+                  It is strongly recommended that you <strong>pin Fire vs Fire to your browser toolbar</strong> so you can always see the extension&rsquo;s live operational status at a glance. The color of the flame dynamically changes to indicate what the engine is currently doing:
+                </p>
+
+                <!-- 4 Flame Status Grid -->
+                <div class="flame-status-grid">
+                  <!-- Red -->
+                  <div class="flame-status-card status-red">
+                    <div class="flame-icon-wrap">
+                      <img src="./assets/icon-red.svg" alt="Red Flame" class="flame-status-icon" />
+                    </div>
+                    <div class="flame-meta">
+                      <div class="flame-status-badge badge-red">Red — Idle / Ready</div>
+                      <p class="flame-status-desc">
+                        The engine is active, connected to the native host, and standing by. The scanning queue is currently clear.
+                      </p>
+                    </div>
+                  </div>
+
+                  <!-- Green -->
+                  <div class="flame-status-card status-green">
+                    <div class="flame-icon-wrap">
+                      <img src="./assets/icon-green.svg" alt="Green Flame" class="flame-status-icon" />
+                    </div>
+                    <div class="flame-meta">
+                      <div class="flame-status-badge badge-green">Green — Analysing Content</div>
+                      <p class="flame-status-desc">
+                        Local AI models are actively running inference on images or text found on the current webpage.
+                      </p>
+                    </div>
+                  </div>
+
+                  <!-- Yellow (Placeholder) -->
+                  <div class="flame-status-card status-yellow">
+                    <div class="flame-icon-wrap">
+                      <img src="./assets/icon-yellow.svg" alt="Yellow Flame" class="flame-status-icon" />
+                    </div>
+                    <div class="flame-meta">
+                      <div class="flame-status-badge badge-yellow">Yellow — Loading Model</div>
+                      <p class="flame-status-desc">
+                        Model weights and neural network binaries are being loaded into active system memory.
+                      </p>
+                    </div>
+                  </div>
+
+                  <!-- Gray (Placeholder) -->
+                  <div class="flame-status-card status-gray">
+                    <div class="flame-icon-wrap">
+                      <img src="./assets/icon-gray.svg" alt="Gray Flame" class="flame-status-icon" />
+                    </div>
+                    <div class="flame-meta">
+                      <div class="flame-status-badge badge-gray">Gray — Paused</div>
+                      <p class="flame-status-desc">
+                        Scanning is paused either via the master detection toggle or automatically by the battery safety policy.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="guide-info-card">
+                  <h3 class="guide-card-subtitle">Scanning Speed &amp; Queue Prioritization</h3>
+                  <p>
+                    The speed at which Fire vs Fire can scan content varies greatly depending on your computer&rsquo;s CPU and GPU hardware. Even the most powerful modern workstations may struggle to classify media faster than a user rapidly navigates and scrolls through image-heavy web feeds.
+                  </p>
+                  <p>
+                    To manage this smoothly, incoming content automatically enters a prioritized processing queue. The current length of the queue is displayed directly as a counter badge on your pinned browser toolbar icon, as well as in the options menu header:
+                  </p>
+                  <ul class="guide-bullets">
+                    <li><strong>Single Count:</strong> Each media item queued for scanning counts as 1 item in the queue regardless of modality (image or text).</li>
+                    <li><strong>Multi-Category Multiplication:</strong> If an item needs to be evaluated against multiple categories, it counts once for each active category (for example, a single photo scanned for both AI Generation and Phobias counts as 2 queue units).</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- Interactive Mockup -->
+              <div class="guide-panel-preview">
+                
+<div class="mock-options-frame">
+  <div class="mock-options-titlebar">
+    <div class="mock-window-dots">
+      <span class="mock-dot mock-dot-red"></span>
+      <span class="mock-dot mock-dot-yellow"></span>
+      <span class="mock-dot mock-dot-green"></span>
+    </div>
+    <div class="mock-window-title">Fire vs Fire — Settings Preview</div>
+    <div class="mock-window-badge">Interactive Mirror</div>
+  </div>
+  <div class="mock-options-viewport" data-target-sec="mock-sec-logo">
+    <div class="mock-options-body">
+
+      <!-- Header Mock -->
+      <div class="mock-section mock-target-active" id="mock-sec-logo">
+        <div class="mock-app-header">
+          <div class="mock-logo-wrap">
+            <img src="./assets/icon-red.svg" alt="Flame" class="mock-logo-img" />
+          </div>
+          <div class="mock-header-text">
+            <div class="mock-app-title">Fire Vs Fire</div>
+            <div class="mock-run-state mock-state-idle">
+              <span class="mock-state-dot"></span>
+              <span class="mock-state-text">Connected — Idle</span>
+              <span class="mock-badge-queue">Queue: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Nav Hub Mock -->
+      <div class="mock-quick-nav">
+        <span class="mock-nav-pill">Full Page</span>
+        <span class="mock-nav-pill">FvF Classifiers</span>
+        <span class="mock-nav-pill">How to Use</span>
+      </div>
+
+      <!-- Detection Panel Mock -->
+      <div class="mock-section " id="mock-sec-detection">
+        <div class="mock-card">
+          <div class="mock-card-row">
+            <div>
+              <div class="mock-card-label">Enable detection</div>
+              <div class="mock-card-sub">Classify content as you browse</div>
+            </div>
+            <div class="mock-capsule-switch active">
+              <span class="mock-capsule-text">ON</span>
+              <span class="mock-capsule-knob"></span>
+            </div>
+          </div>
+
+          <div class="mock-power-row">
+            <div class="mock-power-col">
+              <span class="mock-power-title">Only when plugged in</span>
+              <div class="mock-mini-switch">
+                <span class="mock-mini-knob"></span>
+              </div>
+            </div>
+            <div class="mock-power-col">
+              <span class="mock-power-title">Pause below threshold</span>
+              <div class="mock-power-inline">
+                <div class="mock-mini-switch active">
+                  <span class="mock-mini-knob"></span>
+                </div>
+                <div class="mock-select-pill">20%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filters Panel Mock -->
+      <div class="mock-section " id="mock-sec-filters">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Filters</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Only process images with alt text</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Faster; skips decorative icons and interface graphics.</div>
+
+            <div class="mock-card-row" style="margin-top: 8px;">
+              <span class="mock-row-label">Ignore small UI &amp; profile images</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Skips avatars, favicons, and navigation buttons.</div>
+
+            <div class="mock-input-row" style="margin-top: 10px;">
+              <span class="mock-input-label">Minimum image size (px)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+            <div class="mock-input-row">
+              <span class="mock-input-label">Minimum text length (chars)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Categories Panel Mock -->
+      <div class="mock-section " id="mock-sec-categories">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Categories</span>
+            <span class="mock-action-link">+ New category</span>
+          </div>
+          <div class="mock-tab-bar">
+            <span class="mock-tab-btn active">AI Images (Heimdall)</span>
+            <span class="mock-tab-btn">AI Text (Mímir)</span>
+            <span class="mock-tab-btn">Spider Phobia</span>
+          </div>
+          <div class="mock-cat-card">
+            <div class="mock-cat-header">
+              <span class="mock-cat-title">AI-Generated Images</span>
+              <span class="mock-badge-modality">Image</span>
+            </div>
+            <div class="mock-cat-classifiers-box">
+              <div class="mock-clf-pill">
+                <span class="mock-clf-indicator"></span>
+                <span>heimdall_v2</span>
+                <span class="mock-clf-weight">0.75</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classifiers Panel Mock -->
+      <div class="mock-section " id="mock-sec-classifiers">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Installed Classifiers</span>
+            <span class="mock-action-link">↻ Refresh</span>
+          </div>
+          <div class="mock-clf-stack">
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">heimdall_v2.py</div>
+                <div class="mock-clf-desc">Official Vision • Generative AI Image Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">mimir_v2.py</div>
+                <div class="mock-clf-desc">Official NLP • Generative AI Text Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">custom_spider_filter.py</div>
+                <div class="mock-clf-desc">User Trained / Bellows • Arachnid Detector</div>
+              </div>
+              <span class="mock-badge-status custom">Custom</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bellows Panel Mock -->
+      <div class="mock-section " id="mock-sec-bellows">
+        <div class="mock-card mock-bellows-card">
+          <div class="mock-bellows-tag">NO-CODE AI STUDIO</div>
+          <div class="mock-bellows-heading">FvF Bellows</div>
+          <p class="mock-bellows-summary">Train bespoke neural classifiers locally without writing any code.</p>
+          <button type="button" class="mock-bellows-action">Launch Bellows Trainer ↗</button>
+        </div>
+      </div>
+
+      <!-- Misclassification Reporting Panel Mock -->
+      <div class="mock-section " id="mock-sec-reporting">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Misclassification reporting</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Enable misclassification reporting</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Enables right-click reporting to the public community dataset.</div>
+            <div class="mock-token-group">
+              <div class="mock-token-label">Hugging Face Access Token (Write)</div>
+              <div class="mock-token-input-wrap">
+                <input type="text" class="mock-input-field" value="hf_••••••••••••••••••••••••" readonly />
+                <span class="mock-badge-verified">✓ Verified</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+              </div>
+            </div>
+          </article>
+
+          <!-- ============================================================
+               PANEL 2: DETECTION CONTROL & POWER POLICIES
+               ============================================================ -->
+          <article class="guide-panel" id="panel-detection" data-mock-focus="mock-sec-detection">
+            <div class="guide-panel-grid">
+              <div class="guide-panel-text">
+                <div class="guide-section-tag">MASTER CONTROL &amp; BATTERY</div>
+                <h2 class="guide-panel-heading">Detection Control &amp; Power Policies</h2>
+
+                <p class="guide-lead-p">
+                  The <strong>&ldquo;Enable detection&rdquo;</strong> toggle at the top of the options panel serves as the master switch for Fire vs Fire. Disabling this immediately halts all content extraction, DOM observers, and native AI classification passes without unloading your configured categories.
+                </p>
+
+                <div class="guide-info-card">
+                  <h3 class="guide-card-subtitle">Battery Conservation &amp; Thermal Policies</h3>
+                  <p>
+                    Running deep neural networks on-device places real compute demands on your CPU and GPU. As a result, active scanning can drain your device&rsquo;s battery significantly faster than standard browsing.
+                  </p>
+                  <p>
+                    To ensure Fire vs Fire never catches you without power when traveling or away from an outlet, the options panel provides two automated power guards:
+                  </p>
+                  <ul class="guide-bullets">
+                    <li>
+                      <strong>Only when plugged in:</strong> When enabled, Fire vs Fire will only run AI classification while your device is connected to wall AC power. As soon as you unplug, scanning automatically pauses.
+                    </li>
+                    <li>
+                      <strong>Pause below threshold:</strong> Allows you to set a safety battery threshold (e.g. 20%). If your laptop battery falls below this percentage, Fire vs Fire automatically suspends all scanning to preserve your remaining charge.
+                    </li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- Interactive Mockup -->
+              <div class="guide-panel-preview">
+                
+<div class="mock-options-frame">
+  <div class="mock-options-titlebar">
+    <div class="mock-window-dots">
+      <span class="mock-dot mock-dot-red"></span>
+      <span class="mock-dot mock-dot-yellow"></span>
+      <span class="mock-dot mock-dot-green"></span>
+    </div>
+    <div class="mock-window-title">Fire vs Fire — Settings Preview</div>
+    <div class="mock-window-badge">Interactive Mirror</div>
+  </div>
+  <div class="mock-options-viewport" data-target-sec="mock-sec-detection">
+    <div class="mock-options-body">
+
+      <!-- Header Mock -->
+      <div class="mock-section " id="mock-sec-logo">
+        <div class="mock-app-header">
+          <div class="mock-logo-wrap">
+            <img src="./assets/icon-red.svg" alt="Flame" class="mock-logo-img" />
+          </div>
+          <div class="mock-header-text">
+            <div class="mock-app-title">Fire Vs Fire</div>
+            <div class="mock-run-state mock-state-idle">
+              <span class="mock-state-dot"></span>
+              <span class="mock-state-text">Connected — Idle</span>
+              <span class="mock-badge-queue">Queue: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Nav Hub Mock -->
+      <div class="mock-quick-nav">
+        <span class="mock-nav-pill">Full Page</span>
+        <span class="mock-nav-pill">FvF Classifiers</span>
+        <span class="mock-nav-pill">How to Use</span>
+      </div>
+
+      <!-- Detection Panel Mock -->
+      <div class="mock-section mock-target-active" id="mock-sec-detection">
+        <div class="mock-card">
+          <div class="mock-card-row">
+            <div>
+              <div class="mock-card-label">Enable detection</div>
+              <div class="mock-card-sub">Classify content as you browse</div>
+            </div>
+            <div class="mock-capsule-switch active">
+              <span class="mock-capsule-text">ON</span>
+              <span class="mock-capsule-knob"></span>
+            </div>
+          </div>
+
+          <div class="mock-power-row">
+            <div class="mock-power-col">
+              <span class="mock-power-title">Only when plugged in</span>
+              <div class="mock-mini-switch">
+                <span class="mock-mini-knob"></span>
+              </div>
+            </div>
+            <div class="mock-power-col">
+              <span class="mock-power-title">Pause below threshold</span>
+              <div class="mock-power-inline">
+                <div class="mock-mini-switch active">
+                  <span class="mock-mini-knob"></span>
+                </div>
+                <div class="mock-select-pill">20%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filters Panel Mock -->
+      <div class="mock-section " id="mock-sec-filters">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Filters</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Only process images with alt text</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Faster; skips decorative icons and interface graphics.</div>
+
+            <div class="mock-card-row" style="margin-top: 8px;">
+              <span class="mock-row-label">Ignore small UI &amp; profile images</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Skips avatars, favicons, and navigation buttons.</div>
+
+            <div class="mock-input-row" style="margin-top: 10px;">
+              <span class="mock-input-label">Minimum image size (px)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+            <div class="mock-input-row">
+              <span class="mock-input-label">Minimum text length (chars)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Categories Panel Mock -->
+      <div class="mock-section " id="mock-sec-categories">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Categories</span>
+            <span class="mock-action-link">+ New category</span>
+          </div>
+          <div class="mock-tab-bar">
+            <span class="mock-tab-btn active">AI Images (Heimdall)</span>
+            <span class="mock-tab-btn">AI Text (Mímir)</span>
+            <span class="mock-tab-btn">Spider Phobia</span>
+          </div>
+          <div class="mock-cat-card">
+            <div class="mock-cat-header">
+              <span class="mock-cat-title">AI-Generated Images</span>
+              <span class="mock-badge-modality">Image</span>
+            </div>
+            <div class="mock-cat-classifiers-box">
+              <div class="mock-clf-pill">
+                <span class="mock-clf-indicator"></span>
+                <span>heimdall_v2</span>
+                <span class="mock-clf-weight">0.75</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classifiers Panel Mock -->
+      <div class="mock-section " id="mock-sec-classifiers">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Installed Classifiers</span>
+            <span class="mock-action-link">↻ Refresh</span>
+          </div>
+          <div class="mock-clf-stack">
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">heimdall_v2.py</div>
+                <div class="mock-clf-desc">Official Vision • Generative AI Image Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">mimir_v2.py</div>
+                <div class="mock-clf-desc">Official NLP • Generative AI Text Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">custom_spider_filter.py</div>
+                <div class="mock-clf-desc">User Trained / Bellows • Arachnid Detector</div>
+              </div>
+              <span class="mock-badge-status custom">Custom</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bellows Panel Mock -->
+      <div class="mock-section " id="mock-sec-bellows">
+        <div class="mock-card mock-bellows-card">
+          <div class="mock-bellows-tag">NO-CODE AI STUDIO</div>
+          <div class="mock-bellows-heading">FvF Bellows</div>
+          <p class="mock-bellows-summary">Train bespoke neural classifiers locally without writing any code.</p>
+          <button type="button" class="mock-bellows-action">Launch Bellows Trainer ↗</button>
+        </div>
+      </div>
+
+      <!-- Misclassification Reporting Panel Mock -->
+      <div class="mock-section " id="mock-sec-reporting">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Misclassification reporting</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Enable misclassification reporting</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Enables right-click reporting to the public community dataset.</div>
+            <div class="mock-token-group">
+              <div class="mock-token-label">Hugging Face Access Token (Write)</div>
+              <div class="mock-token-input-wrap">
+                <input type="text" class="mock-input-field" value="hf_••••••••••••••••••••••••" readonly />
+                <span class="mock-badge-verified">✓ Verified</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+              </div>
+            </div>
+          </article>
+
+          <!-- ============================================================
+               PANEL 3: CONTENT FILTERS (SIZE & ALT-TEXT)
+               ============================================================ -->
+          <article class="guide-panel" id="panel-filters" data-mock-focus="mock-sec-filters">
+            <div class="guide-panel-grid">
+              <div class="guide-panel-text">
+                <div class="guide-section-tag">SIGNAL THRESHOLDS</div>
+                <h2 class="guide-panel-heading">Content Filters (Size &amp; Alt-Text)</h2>
+
+                <p class="guide-lead-p">
+                  Because Fire vs Fire automatically detects and analyzes media across web pages, it may occasionally capture content that was never intended for classification or does not contain enough information to reliably evaluate.
+                </p>
+
+                <div class="guide-info-card">
+                  <h3 class="guide-card-subtitle">Model Resolution Limits</h3>
+                  <p>
+                    Current vision models (such as Heimdall) struggle to identify forensic patterns in images smaller than <strong>256&times;256 pixels</strong>. Similarly, language models (such as M&iacute;mir) cannot reliably evaluate text snippets with fewer than <strong>256 characters</strong>.
+                  </p>
+                  <p>
+                    Running deep neural analysis on tiny avatars, decorative borders, or single-sentence headlines wastes processing time and produces poor classifications. You can configure minimum image pixel dimensions and minimum text character counts directly in the <strong>Filters</strong> panel to ignore small content.
+                  </p>
+                </div>
+
+                <div class="guide-info-card" style="margin-top: 14px;">
+                  <h3 class="guide-card-subtitle">Skipping Navigation Icons &amp; Alt-Text Rules</h3>
+                  <p>
+                    Modern web pages contain countless tiny icons for navigation, buttons, and social media links. In addition to pixel thresholds, the Filters panel provides two dedicated rules:
+                  </p>
+                  <ul class="guide-bullets">
+                    <li><strong>Only process images with alt text:</strong> Skips images that lack descriptive accessibility labels, drastically cutting down on decorative background graphics.</li>
+                    <li><strong>Ignore small UI &amp; profile images:</strong> Automatically filters out user avatars, author thumbnails, and interface iconography.</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- Interactive Mockup -->
+              <div class="guide-panel-preview">
+                
+<div class="mock-options-frame">
+  <div class="mock-options-titlebar">
+    <div class="mock-window-dots">
+      <span class="mock-dot mock-dot-red"></span>
+      <span class="mock-dot mock-dot-yellow"></span>
+      <span class="mock-dot mock-dot-green"></span>
+    </div>
+    <div class="mock-window-title">Fire vs Fire — Settings Preview</div>
+    <div class="mock-window-badge">Interactive Mirror</div>
+  </div>
+  <div class="mock-options-viewport" data-target-sec="mock-sec-filters">
+    <div class="mock-options-body">
+
+      <!-- Header Mock -->
+      <div class="mock-section " id="mock-sec-logo">
+        <div class="mock-app-header">
+          <div class="mock-logo-wrap">
+            <img src="./assets/icon-red.svg" alt="Flame" class="mock-logo-img" />
+          </div>
+          <div class="mock-header-text">
+            <div class="mock-app-title">Fire Vs Fire</div>
+            <div class="mock-run-state mock-state-idle">
+              <span class="mock-state-dot"></span>
+              <span class="mock-state-text">Connected — Idle</span>
+              <span class="mock-badge-queue">Queue: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Nav Hub Mock -->
+      <div class="mock-quick-nav">
+        <span class="mock-nav-pill">Full Page</span>
+        <span class="mock-nav-pill">FvF Classifiers</span>
+        <span class="mock-nav-pill">How to Use</span>
+      </div>
+
+      <!-- Detection Panel Mock -->
+      <div class="mock-section " id="mock-sec-detection">
+        <div class="mock-card">
+          <div class="mock-card-row">
+            <div>
+              <div class="mock-card-label">Enable detection</div>
+              <div class="mock-card-sub">Classify content as you browse</div>
+            </div>
+            <div class="mock-capsule-switch active">
+              <span class="mock-capsule-text">ON</span>
+              <span class="mock-capsule-knob"></span>
+            </div>
+          </div>
+
+          <div class="mock-power-row">
+            <div class="mock-power-col">
+              <span class="mock-power-title">Only when plugged in</span>
+              <div class="mock-mini-switch">
+                <span class="mock-mini-knob"></span>
+              </div>
+            </div>
+            <div class="mock-power-col">
+              <span class="mock-power-title">Pause below threshold</span>
+              <div class="mock-power-inline">
+                <div class="mock-mini-switch active">
+                  <span class="mock-mini-knob"></span>
+                </div>
+                <div class="mock-select-pill">20%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filters Panel Mock -->
+      <div class="mock-section mock-target-active" id="mock-sec-filters">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Filters</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Only process images with alt text</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Faster; skips decorative icons and interface graphics.</div>
+
+            <div class="mock-card-row" style="margin-top: 8px;">
+              <span class="mock-row-label">Ignore small UI &amp; profile images</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Skips avatars, favicons, and navigation buttons.</div>
+
+            <div class="mock-input-row" style="margin-top: 10px;">
+              <span class="mock-input-label">Minimum image size (px)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+            <div class="mock-input-row">
+              <span class="mock-input-label">Minimum text length (chars)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Categories Panel Mock -->
+      <div class="mock-section " id="mock-sec-categories">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Categories</span>
+            <span class="mock-action-link">+ New category</span>
+          </div>
+          <div class="mock-tab-bar">
+            <span class="mock-tab-btn active">AI Images (Heimdall)</span>
+            <span class="mock-tab-btn">AI Text (Mímir)</span>
+            <span class="mock-tab-btn">Spider Phobia</span>
+          </div>
+          <div class="mock-cat-card">
+            <div class="mock-cat-header">
+              <span class="mock-cat-title">AI-Generated Images</span>
+              <span class="mock-badge-modality">Image</span>
+            </div>
+            <div class="mock-cat-classifiers-box">
+              <div class="mock-clf-pill">
+                <span class="mock-clf-indicator"></span>
+                <span>heimdall_v2</span>
+                <span class="mock-clf-weight">0.75</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classifiers Panel Mock -->
+      <div class="mock-section " id="mock-sec-classifiers">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Installed Classifiers</span>
+            <span class="mock-action-link">↻ Refresh</span>
+          </div>
+          <div class="mock-clf-stack">
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">heimdall_v2.py</div>
+                <div class="mock-clf-desc">Official Vision • Generative AI Image Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">mimir_v2.py</div>
+                <div class="mock-clf-desc">Official NLP • Generative AI Text Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">custom_spider_filter.py</div>
+                <div class="mock-clf-desc">User Trained / Bellows • Arachnid Detector</div>
+              </div>
+              <span class="mock-badge-status custom">Custom</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bellows Panel Mock -->
+      <div class="mock-section " id="mock-sec-bellows">
+        <div class="mock-card mock-bellows-card">
+          <div class="mock-bellows-tag">NO-CODE AI STUDIO</div>
+          <div class="mock-bellows-heading">FvF Bellows</div>
+          <p class="mock-bellows-summary">Train bespoke neural classifiers locally without writing any code.</p>
+          <button type="button" class="mock-bellows-action">Launch Bellows Trainer ↗</button>
+        </div>
+      </div>
+
+      <!-- Misclassification Reporting Panel Mock -->
+      <div class="mock-section " id="mock-sec-reporting">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Misclassification reporting</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Enable misclassification reporting</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Enables right-click reporting to the public community dataset.</div>
+            <div class="mock-token-group">
+              <div class="mock-token-label">Hugging Face Access Token (Write)</div>
+              <div class="mock-token-input-wrap">
+                <input type="text" class="mock-input-field" value="hf_••••••••••••••••••••••••" readonly />
+                <span class="mock-badge-verified">✓ Verified</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+              </div>
+            </div>
+          </article>
+
+          <!-- ============================================================
+               PANEL 4: CATEGORIES & ENSEMBLES
+               ============================================================ -->
+          <article class="guide-panel" id="panel-categories" data-mock-focus="mock-sec-categories">
+            <div class="guide-panel-grid">
+              <div class="guide-panel-text">
+                <div class="guide-section-tag">MODERATION ARCHITECTURE</div>
+                <h2 class="guide-panel-heading">Categories &amp; Multi-Category Ensembles</h2>
+
+                <p class="guide-lead-p">
+                  Fire vs Fire organizes moderation through a clear dual-tier structure of <strong>Categories</strong> and <strong>Classifiers</strong>.
+                </p>
+
+                <div class="guide-info-card">
+                  <h3 class="guide-card-subtitle">What is a Category?</h3>
+                  <p>
+                    A <strong>Category</strong> represents a specific subject or outcome you want to filter out while browsing—for example: <em>AI-Generated Content</em>, a <em>Phobia (e.g. spiders)</em>, or <em>Hate Speech</em>.
+                  </p>
+                  <p>
+                    A category contains one or more underlying classifiers that evaluate content. When creating a new category, you will be prompted to select which classifiers to include. In almost all cases, <strong>simply select one classifier per category</strong>.
+                  </p>
+                </div>
+
+                <div class="guide-info-card" style="margin-top: 14px;">
+                  <h3 class="guide-card-subtitle">Multi-Category Filtering Across Modalities</h3>
+                  <p>
+                    Fire vs Fire fully supports filtering multiple categories of content within the same modality simultaneously. For instance, your browser can actively filter:
+                  </p>
+                  <ul class="guide-bullets">
+                    <li><strong>Images:</strong> AI-generated images <em>and</em> images containing spiders.</li>
+                    <li><strong>Text:</strong> AI-generated text <em>and</em> hate speech.</li>
+                  </ul>
+                  <p>
+                    <strong>Performance Trade-off:</strong> The more classifiers and categories you activate, the more inference passes must be executed for each element on a webpage. Running more categories will slow down overall classification turnaround and consume more system power.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Interactive Mockup -->
+              <div class="guide-panel-preview">
+                
+<div class="mock-options-frame">
+  <div class="mock-options-titlebar">
+    <div class="mock-window-dots">
+      <span class="mock-dot mock-dot-red"></span>
+      <span class="mock-dot mock-dot-yellow"></span>
+      <span class="mock-dot mock-dot-green"></span>
+    </div>
+    <div class="mock-window-title">Fire vs Fire — Settings Preview</div>
+    <div class="mock-window-badge">Interactive Mirror</div>
+  </div>
+  <div class="mock-options-viewport" data-target-sec="mock-sec-categories">
+    <div class="mock-options-body">
+
+      <!-- Header Mock -->
+      <div class="mock-section " id="mock-sec-logo">
+        <div class="mock-app-header">
+          <div class="mock-logo-wrap">
+            <img src="./assets/icon-red.svg" alt="Flame" class="mock-logo-img" />
+          </div>
+          <div class="mock-header-text">
+            <div class="mock-app-title">Fire Vs Fire</div>
+            <div class="mock-run-state mock-state-idle">
+              <span class="mock-state-dot"></span>
+              <span class="mock-state-text">Connected — Idle</span>
+              <span class="mock-badge-queue">Queue: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Nav Hub Mock -->
+      <div class="mock-quick-nav">
+        <span class="mock-nav-pill">Full Page</span>
+        <span class="mock-nav-pill">FvF Classifiers</span>
+        <span class="mock-nav-pill">How to Use</span>
+      </div>
+
+      <!-- Detection Panel Mock -->
+      <div class="mock-section " id="mock-sec-detection">
+        <div class="mock-card">
+          <div class="mock-card-row">
+            <div>
+              <div class="mock-card-label">Enable detection</div>
+              <div class="mock-card-sub">Classify content as you browse</div>
+            </div>
+            <div class="mock-capsule-switch active">
+              <span class="mock-capsule-text">ON</span>
+              <span class="mock-capsule-knob"></span>
+            </div>
+          </div>
+
+          <div class="mock-power-row">
+            <div class="mock-power-col">
+              <span class="mock-power-title">Only when plugged in</span>
+              <div class="mock-mini-switch">
+                <span class="mock-mini-knob"></span>
+              </div>
+            </div>
+            <div class="mock-power-col">
+              <span class="mock-power-title">Pause below threshold</span>
+              <div class="mock-power-inline">
+                <div class="mock-mini-switch active">
+                  <span class="mock-mini-knob"></span>
+                </div>
+                <div class="mock-select-pill">20%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filters Panel Mock -->
+      <div class="mock-section " id="mock-sec-filters">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Filters</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Only process images with alt text</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Faster; skips decorative icons and interface graphics.</div>
+
+            <div class="mock-card-row" style="margin-top: 8px;">
+              <span class="mock-row-label">Ignore small UI &amp; profile images</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Skips avatars, favicons, and navigation buttons.</div>
+
+            <div class="mock-input-row" style="margin-top: 10px;">
+              <span class="mock-input-label">Minimum image size (px)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+            <div class="mock-input-row">
+              <span class="mock-input-label">Minimum text length (chars)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Categories Panel Mock -->
+      <div class="mock-section mock-target-active" id="mock-sec-categories">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Categories</span>
+            <span class="mock-action-link">+ New category</span>
+          </div>
+          <div class="mock-tab-bar">
+            <span class="mock-tab-btn active">AI Images (Heimdall)</span>
+            <span class="mock-tab-btn">AI Text (Mímir)</span>
+            <span class="mock-tab-btn">Spider Phobia</span>
+          </div>
+          <div class="mock-cat-card">
+            <div class="mock-cat-header">
+              <span class="mock-cat-title">AI-Generated Images</span>
+              <span class="mock-badge-modality">Image</span>
+            </div>
+            <div class="mock-cat-classifiers-box">
+              <div class="mock-clf-pill">
+                <span class="mock-clf-indicator"></span>
+                <span>heimdall_v2</span>
+                <span class="mock-clf-weight">0.75</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classifiers Panel Mock -->
+      <div class="mock-section " id="mock-sec-classifiers">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Installed Classifiers</span>
+            <span class="mock-action-link">↻ Refresh</span>
+          </div>
+          <div class="mock-clf-stack">
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">heimdall_v2.py</div>
+                <div class="mock-clf-desc">Official Vision • Generative AI Image Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">mimir_v2.py</div>
+                <div class="mock-clf-desc">Official NLP • Generative AI Text Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">custom_spider_filter.py</div>
+                <div class="mock-clf-desc">User Trained / Bellows • Arachnid Detector</div>
+              </div>
+              <span class="mock-badge-status custom">Custom</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bellows Panel Mock -->
+      <div class="mock-section " id="mock-sec-bellows">
+        <div class="mock-card mock-bellows-card">
+          <div class="mock-bellows-tag">NO-CODE AI STUDIO</div>
+          <div class="mock-bellows-heading">FvF Bellows</div>
+          <p class="mock-bellows-summary">Train bespoke neural classifiers locally without writing any code.</p>
+          <button type="button" class="mock-bellows-action">Launch Bellows Trainer ↗</button>
+        </div>
+      </div>
+
+      <!-- Misclassification Reporting Panel Mock -->
+      <div class="mock-section " id="mock-sec-reporting">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Misclassification reporting</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Enable misclassification reporting</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Enables right-click reporting to the public community dataset.</div>
+            <div class="mock-token-group">
+              <div class="mock-token-label">Hugging Face Access Token (Write)</div>
+              <div class="mock-token-input-wrap">
+                <input type="text" class="mock-input-field" value="hf_••••••••••••••••••••••••" readonly />
+                <span class="mock-badge-verified">✓ Verified</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+              </div>
+            </div>
+          </article>
+
+          <!-- ============================================================
+               PANEL 5: CLASSIFIERS
+               ============================================================ -->
+          <article class="guide-panel" id="panel-classifiers" data-mock-focus="mock-sec-classifiers">
+            <div class="guide-panel-grid">
+              <div class="guide-panel-text">
+                <div class="guide-section-tag">MODULAR AI DETECTORS</div>
+                <h2 class="guide-panel-heading">Classifiers &amp; First-Party AI Models</h2>
+
+                <p class="guide-lead-p">
+                  A <strong>Classifier</strong> is a modular filter unit that examines media (an image or text block) and produces a confidence score determining whether that content should be flagged. Classifiers are completely independent, modular, and run locally inside the native host.
+                </p>
+
+                <div class="guide-info-card">
+                  <h3 class="guide-card-subtitle">First-Party Generative AI Classifiers</h3>
+                  <p>
+                    Alongside developing the browser extension and native host, Fire vs Fire provides official generative AI classifiers for images and text:
+                  </p>
+                  <ul class="guide-bullets">
+                    <li><strong>Heimdall (Images):</strong> Analyzes frequency signatures, residual noise distributions, and generative artifacts to identify synthetic images.</li>
+                    <li><strong>M&iacute;mir (Text):</strong> Analyzes linguistic variance, repetition patterns, and structural tokens to detect synthetic prose.</li>
+                  </ul>
+                  <p>
+                    These classifiers use compact, optimized neural networks running entirely on your machine. They are engineered to execute on any computer—even older and low-power laptops with integrated graphics. However, inference speed is heavily influenced by your computer&rsquo;s hardware.
+                  </p>
+                </div>
+
+                <div class="guide-info-card" style="margin-top: 14px;">
+                  <h3 class="guide-card-subtitle">Extensibility &amp; Custom Python Classifiers</h3>
+                  <p>
+                    Classifiers are open and versatile. Developers can write custom Python classifiers using the standard FvF classifier base API and place them in the <code>native/classifiers/</code> folder. The native host auto-discovers them immediately without needing any recompilation.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Interactive Mockup -->
+              <div class="guide-panel-preview">
+                
+<div class="mock-options-frame">
+  <div class="mock-options-titlebar">
+    <div class="mock-window-dots">
+      <span class="mock-dot mock-dot-red"></span>
+      <span class="mock-dot mock-dot-yellow"></span>
+      <span class="mock-dot mock-dot-green"></span>
+    </div>
+    <div class="mock-window-title">Fire vs Fire — Settings Preview</div>
+    <div class="mock-window-badge">Interactive Mirror</div>
+  </div>
+  <div class="mock-options-viewport" data-target-sec="mock-sec-classifiers">
+    <div class="mock-options-body">
+
+      <!-- Header Mock -->
+      <div class="mock-section " id="mock-sec-logo">
+        <div class="mock-app-header">
+          <div class="mock-logo-wrap">
+            <img src="./assets/icon-red.svg" alt="Flame" class="mock-logo-img" />
+          </div>
+          <div class="mock-header-text">
+            <div class="mock-app-title">Fire Vs Fire</div>
+            <div class="mock-run-state mock-state-idle">
+              <span class="mock-state-dot"></span>
+              <span class="mock-state-text">Connected — Idle</span>
+              <span class="mock-badge-queue">Queue: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Nav Hub Mock -->
+      <div class="mock-quick-nav">
+        <span class="mock-nav-pill">Full Page</span>
+        <span class="mock-nav-pill">FvF Classifiers</span>
+        <span class="mock-nav-pill">How to Use</span>
+      </div>
+
+      <!-- Detection Panel Mock -->
+      <div class="mock-section " id="mock-sec-detection">
+        <div class="mock-card">
+          <div class="mock-card-row">
+            <div>
+              <div class="mock-card-label">Enable detection</div>
+              <div class="mock-card-sub">Classify content as you browse</div>
+            </div>
+            <div class="mock-capsule-switch active">
+              <span class="mock-capsule-text">ON</span>
+              <span class="mock-capsule-knob"></span>
+            </div>
+          </div>
+
+          <div class="mock-power-row">
+            <div class="mock-power-col">
+              <span class="mock-power-title">Only when plugged in</span>
+              <div class="mock-mini-switch">
+                <span class="mock-mini-knob"></span>
+              </div>
+            </div>
+            <div class="mock-power-col">
+              <span class="mock-power-title">Pause below threshold</span>
+              <div class="mock-power-inline">
+                <div class="mock-mini-switch active">
+                  <span class="mock-mini-knob"></span>
+                </div>
+                <div class="mock-select-pill">20%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filters Panel Mock -->
+      <div class="mock-section " id="mock-sec-filters">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Filters</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Only process images with alt text</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Faster; skips decorative icons and interface graphics.</div>
+
+            <div class="mock-card-row" style="margin-top: 8px;">
+              <span class="mock-row-label">Ignore small UI &amp; profile images</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Skips avatars, favicons, and navigation buttons.</div>
+
+            <div class="mock-input-row" style="margin-top: 10px;">
+              <span class="mock-input-label">Minimum image size (px)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+            <div class="mock-input-row">
+              <span class="mock-input-label">Minimum text length (chars)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Categories Panel Mock -->
+      <div class="mock-section " id="mock-sec-categories">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Categories</span>
+            <span class="mock-action-link">+ New category</span>
+          </div>
+          <div class="mock-tab-bar">
+            <span class="mock-tab-btn active">AI Images (Heimdall)</span>
+            <span class="mock-tab-btn">AI Text (Mímir)</span>
+            <span class="mock-tab-btn">Spider Phobia</span>
+          </div>
+          <div class="mock-cat-card">
+            <div class="mock-cat-header">
+              <span class="mock-cat-title">AI-Generated Images</span>
+              <span class="mock-badge-modality">Image</span>
+            </div>
+            <div class="mock-cat-classifiers-box">
+              <div class="mock-clf-pill">
+                <span class="mock-clf-indicator"></span>
+                <span>heimdall_v2</span>
+                <span class="mock-clf-weight">0.75</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classifiers Panel Mock -->
+      <div class="mock-section mock-target-active" id="mock-sec-classifiers">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Installed Classifiers</span>
+            <span class="mock-action-link">↻ Refresh</span>
+          </div>
+          <div class="mock-clf-stack">
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">heimdall_v2.py</div>
+                <div class="mock-clf-desc">Official Vision • Generative AI Image Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">mimir_v2.py</div>
+                <div class="mock-clf-desc">Official NLP • Generative AI Text Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">custom_spider_filter.py</div>
+                <div class="mock-clf-desc">User Trained / Bellows • Arachnid Detector</div>
+              </div>
+              <span class="mock-badge-status custom">Custom</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bellows Panel Mock -->
+      <div class="mock-section " id="mock-sec-bellows">
+        <div class="mock-card mock-bellows-card">
+          <div class="mock-bellows-tag">NO-CODE AI STUDIO</div>
+          <div class="mock-bellows-heading">FvF Bellows</div>
+          <p class="mock-bellows-summary">Train bespoke neural classifiers locally without writing any code.</p>
+          <button type="button" class="mock-bellows-action">Launch Bellows Trainer ↗</button>
+        </div>
+      </div>
+
+      <!-- Misclassification Reporting Panel Mock -->
+      <div class="mock-section " id="mock-sec-reporting">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Misclassification reporting</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Enable misclassification reporting</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Enables right-click reporting to the public community dataset.</div>
+            <div class="mock-token-group">
+              <div class="mock-token-label">Hugging Face Access Token (Write)</div>
+              <div class="mock-token-input-wrap">
+                <input type="text" class="mock-input-field" value="hf_••••••••••••••••••••••••" readonly />
+                <span class="mock-badge-verified">✓ Verified</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+              </div>
+            </div>
+          </article>
+
+          <!-- ============================================================
+               PANEL 6: BELLOWS (ZERO-CODE CUSTOM TRAINING)
+               ============================================================ -->
+          <article class="guide-panel" id="panel-bellows" data-mock-focus="mock-sec-bellows">
+            <div class="guide-panel-grid">
+              <div class="guide-panel-text">
+                <div class="guide-section-tag">BESPOKE MODEL STUDIO</div>
+                <h2 class="guide-panel-heading">FvF Bellows (Zero-Code Custom AI Training)</h2>
+
+                <p class="guide-lead-p">
+                  If you want to filter out specific topics or visual elements other than AI (such as plot spoilers, phobias, political figures, or graphic objects), you can build your own bespoke models using <strong>FvF Bellows</strong>.
+                </p>
+
+                <div class="guide-info-card">
+                  <h3 class="guide-card-subtitle">Zero Coding Required</h3>
+                  <p>
+                    Accessible directly through the FvF Classifiers screen, Bellows allows anyone to train personalized AI classifiers without needing any machine learning or programming experience. You simply provide positive and negative examples of the target concept, and Bellows trains a lightweight, accurate classifier.
+                  </p>
+                </div>
+
+                <div class="guide-info-card" style="margin-top: 14px;">
+                  <h3 class="guide-card-subtitle">Hardware Impact During Training</h3>
+                  <p>
+                    Training neural models locally is computationally intensive:
+                  </p>
+                  <ul class="guide-bullets">
+                    <li><strong>Temporary Dependencies:</strong> Using Bellows will automatically download temporary training packages and frameworks onto your computer.</li>
+                    <li><strong>System Load &amp; Lag:</strong> Training pushes your CPU and GPU to peak utilization, which can cause noticeable system lag while active.</li>
+                    <li><strong>Training Duration:</strong> Depending on your dataset size and hardware, training may take anywhere from 15 minutes to several hours. It is recommended to leave your computer unattended while training runs.</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- Interactive Mockup -->
+              <div class="guide-panel-preview">
+                
+<div class="mock-options-frame">
+  <div class="mock-options-titlebar">
+    <div class="mock-window-dots">
+      <span class="mock-dot mock-dot-red"></span>
+      <span class="mock-dot mock-dot-yellow"></span>
+      <span class="mock-dot mock-dot-green"></span>
+    </div>
+    <div class="mock-window-title">Fire vs Fire — Settings Preview</div>
+    <div class="mock-window-badge">Interactive Mirror</div>
+  </div>
+  <div class="mock-options-viewport" data-target-sec="mock-sec-bellows">
+    <div class="mock-options-body">
+
+      <!-- Header Mock -->
+      <div class="mock-section " id="mock-sec-logo">
+        <div class="mock-app-header">
+          <div class="mock-logo-wrap">
+            <img src="./assets/icon-red.svg" alt="Flame" class="mock-logo-img" />
+          </div>
+          <div class="mock-header-text">
+            <div class="mock-app-title">Fire Vs Fire</div>
+            <div class="mock-run-state mock-state-idle">
+              <span class="mock-state-dot"></span>
+              <span class="mock-state-text">Connected — Idle</span>
+              <span class="mock-badge-queue">Queue: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Nav Hub Mock -->
+      <div class="mock-quick-nav">
+        <span class="mock-nav-pill">Full Page</span>
+        <span class="mock-nav-pill">FvF Classifiers</span>
+        <span class="mock-nav-pill">How to Use</span>
+      </div>
+
+      <!-- Detection Panel Mock -->
+      <div class="mock-section " id="mock-sec-detection">
+        <div class="mock-card">
+          <div class="mock-card-row">
+            <div>
+              <div class="mock-card-label">Enable detection</div>
+              <div class="mock-card-sub">Classify content as you browse</div>
+            </div>
+            <div class="mock-capsule-switch active">
+              <span class="mock-capsule-text">ON</span>
+              <span class="mock-capsule-knob"></span>
+            </div>
+          </div>
+
+          <div class="mock-power-row">
+            <div class="mock-power-col">
+              <span class="mock-power-title">Only when plugged in</span>
+              <div class="mock-mini-switch">
+                <span class="mock-mini-knob"></span>
+              </div>
+            </div>
+            <div class="mock-power-col">
+              <span class="mock-power-title">Pause below threshold</span>
+              <div class="mock-power-inline">
+                <div class="mock-mini-switch active">
+                  <span class="mock-mini-knob"></span>
+                </div>
+                <div class="mock-select-pill">20%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filters Panel Mock -->
+      <div class="mock-section " id="mock-sec-filters">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Filters</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Only process images with alt text</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Faster; skips decorative icons and interface graphics.</div>
+
+            <div class="mock-card-row" style="margin-top: 8px;">
+              <span class="mock-row-label">Ignore small UI &amp; profile images</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Skips avatars, favicons, and navigation buttons.</div>
+
+            <div class="mock-input-row" style="margin-top: 10px;">
+              <span class="mock-input-label">Minimum image size (px)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+            <div class="mock-input-row">
+              <span class="mock-input-label">Minimum text length (chars)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Categories Panel Mock -->
+      <div class="mock-section " id="mock-sec-categories">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Categories</span>
+            <span class="mock-action-link">+ New category</span>
+          </div>
+          <div class="mock-tab-bar">
+            <span class="mock-tab-btn active">AI Images (Heimdall)</span>
+            <span class="mock-tab-btn">AI Text (Mímir)</span>
+            <span class="mock-tab-btn">Spider Phobia</span>
+          </div>
+          <div class="mock-cat-card">
+            <div class="mock-cat-header">
+              <span class="mock-cat-title">AI-Generated Images</span>
+              <span class="mock-badge-modality">Image</span>
+            </div>
+            <div class="mock-cat-classifiers-box">
+              <div class="mock-clf-pill">
+                <span class="mock-clf-indicator"></span>
+                <span>heimdall_v2</span>
+                <span class="mock-clf-weight">0.75</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classifiers Panel Mock -->
+      <div class="mock-section " id="mock-sec-classifiers">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Installed Classifiers</span>
+            <span class="mock-action-link">↻ Refresh</span>
+          </div>
+          <div class="mock-clf-stack">
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">heimdall_v2.py</div>
+                <div class="mock-clf-desc">Official Vision • Generative AI Image Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">mimir_v2.py</div>
+                <div class="mock-clf-desc">Official NLP • Generative AI Text Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">custom_spider_filter.py</div>
+                <div class="mock-clf-desc">User Trained / Bellows • Arachnid Detector</div>
+              </div>
+              <span class="mock-badge-status custom">Custom</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bellows Panel Mock -->
+      <div class="mock-section mock-target-active" id="mock-sec-bellows">
+        <div class="mock-card mock-bellows-card">
+          <div class="mock-bellows-tag">NO-CODE AI STUDIO</div>
+          <div class="mock-bellows-heading">FvF Bellows</div>
+          <p class="mock-bellows-summary">Train bespoke neural classifiers locally without writing any code.</p>
+          <button type="button" class="mock-bellows-action">Launch Bellows Trainer ↗</button>
+        </div>
+      </div>
+
+      <!-- Misclassification Reporting Panel Mock -->
+      <div class="mock-section " id="mock-sec-reporting">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Misclassification reporting</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Enable misclassification reporting</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Enables right-click reporting to the public community dataset.</div>
+            <div class="mock-token-group">
+              <div class="mock-token-label">Hugging Face Access Token (Write)</div>
+              <div class="mock-token-input-wrap">
+                <input type="text" class="mock-input-field" value="hf_••••••••••••••••••••••••" readonly />
+                <span class="mock-badge-verified">✓ Verified</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+              </div>
+            </div>
+          </article>
+
+          <!-- ============================================================
+               PANEL 7: MISCLASSIFICATION REPORTING
+               ============================================================ -->
+          <article class="guide-panel" id="panel-reporting" data-mock-focus="mock-sec-reporting">
+            <div class="guide-panel-grid">
+              <div class="guide-panel-text">
+                <div class="guide-section-tag">COMMUNITY DATASET</div>
+                <h2 class="guide-panel-heading">Misclassification Reporting &amp; Privacy</h2>
+
+                <p class="guide-lead-p">
+                  Fire vs Fire operates under an absolute <strong>zero-telemetry privacy guarantee</strong>: all models run 100% locally on your computer, and your browsing history, URLs, and page contents are never tracked or sent anywhere.
+                </p>
+
+                <div class="guide-info-card">
+                  <h3 class="guide-card-subtitle">Opt-In Community Improvement</h3>
+                  <p>
+                    In order to help improve AI detection for everyone, you can voluntarily choose to opt in to report when FvF models make mistakes (either flagging authentic human content or failing to catch AI content).
+                  </p>
+                  <p>
+                    Enabling this feature adds a right-click mouse option: <strong>&ldquo;Report incorrect FvF classification&rdquo;</strong>. Submitting a report contributes the flagged sample directly to a public Hugging Face community dataset used to benchmark and retrain future model versions.
+                  </p>
+                </div>
+
+                <div class="guide-info-card" style="margin-top: 14px;">
+                  <h3 class="guide-card-subtitle">3-Minute Setup &amp; Privacy Commitment</h3>
+                  <p>
+                    Setting up reporting takes approximately 3 minutes: you simply create a free Hugging Face account and generate a personal write token.
+                  </p>
+                  <p style="margin-top: 8px; font-weight: 500; color: #ffb38a;">
+                    Voluntarily choosing to contribute a misclassification report to this public dataset is the <u>only</u> time any data will ever leave your device.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Interactive Mockup -->
+              <div class="guide-panel-preview">
+                
+<div class="mock-options-frame">
+  <div class="mock-options-titlebar">
+    <div class="mock-window-dots">
+      <span class="mock-dot mock-dot-red"></span>
+      <span class="mock-dot mock-dot-yellow"></span>
+      <span class="mock-dot mock-dot-green"></span>
+    </div>
+    <div class="mock-window-title">Fire vs Fire — Settings Preview</div>
+    <div class="mock-window-badge">Interactive Mirror</div>
+  </div>
+  <div class="mock-options-viewport" data-target-sec="mock-sec-reporting">
+    <div class="mock-options-body">
+
+      <!-- Header Mock -->
+      <div class="mock-section " id="mock-sec-logo">
+        <div class="mock-app-header">
+          <div class="mock-logo-wrap">
+            <img src="./assets/icon-red.svg" alt="Flame" class="mock-logo-img" />
+          </div>
+          <div class="mock-header-text">
+            <div class="mock-app-title">Fire Vs Fire</div>
+            <div class="mock-run-state mock-state-idle">
+              <span class="mock-state-dot"></span>
+              <span class="mock-state-text">Connected — Idle</span>
+              <span class="mock-badge-queue">Queue: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Nav Hub Mock -->
+      <div class="mock-quick-nav">
+        <span class="mock-nav-pill">Full Page</span>
+        <span class="mock-nav-pill">FvF Classifiers</span>
+        <span class="mock-nav-pill">How to Use</span>
+      </div>
+
+      <!-- Detection Panel Mock -->
+      <div class="mock-section " id="mock-sec-detection">
+        <div class="mock-card">
+          <div class="mock-card-row">
+            <div>
+              <div class="mock-card-label">Enable detection</div>
+              <div class="mock-card-sub">Classify content as you browse</div>
+            </div>
+            <div class="mock-capsule-switch active">
+              <span class="mock-capsule-text">ON</span>
+              <span class="mock-capsule-knob"></span>
+            </div>
+          </div>
+
+          <div class="mock-power-row">
+            <div class="mock-power-col">
+              <span class="mock-power-title">Only when plugged in</span>
+              <div class="mock-mini-switch">
+                <span class="mock-mini-knob"></span>
+              </div>
+            </div>
+            <div class="mock-power-col">
+              <span class="mock-power-title">Pause below threshold</span>
+              <div class="mock-power-inline">
+                <div class="mock-mini-switch active">
+                  <span class="mock-mini-knob"></span>
+                </div>
+                <div class="mock-select-pill">20%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filters Panel Mock -->
+      <div class="mock-section " id="mock-sec-filters">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Filters</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Only process images with alt text</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Faster; skips decorative icons and interface graphics.</div>
+
+            <div class="mock-card-row" style="margin-top: 8px;">
+              <span class="mock-row-label">Ignore small UI &amp; profile images</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Skips avatars, favicons, and navigation buttons.</div>
+
+            <div class="mock-input-row" style="margin-top: 10px;">
+              <span class="mock-input-label">Minimum image size (px)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+            <div class="mock-input-row">
+              <span class="mock-input-label">Minimum text length (chars)</span>
+              <input type="number" class="mock-input-field" value="256" readonly />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Categories Panel Mock -->
+      <div class="mock-section " id="mock-sec-categories">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Categories</span>
+            <span class="mock-action-link">+ New category</span>
+          </div>
+          <div class="mock-tab-bar">
+            <span class="mock-tab-btn active">AI Images (Heimdall)</span>
+            <span class="mock-tab-btn">AI Text (Mímir)</span>
+            <span class="mock-tab-btn">Spider Phobia</span>
+          </div>
+          <div class="mock-cat-card">
+            <div class="mock-cat-header">
+              <span class="mock-cat-title">AI-Generated Images</span>
+              <span class="mock-badge-modality">Image</span>
+            </div>
+            <div class="mock-cat-classifiers-box">
+              <div class="mock-clf-pill">
+                <span class="mock-clf-indicator"></span>
+                <span>heimdall_v2</span>
+                <span class="mock-clf-weight">0.75</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classifiers Panel Mock -->
+      <div class="mock-section " id="mock-sec-classifiers">
+        <div class="mock-card">
+          <div class="mock-card-header-bar">
+            <span class="mock-section-title">Installed Classifiers</span>
+            <span class="mock-action-link">↻ Refresh</span>
+          </div>
+          <div class="mock-clf-stack">
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">heimdall_v2.py</div>
+                <div class="mock-clf-desc">Official Vision • Generative AI Image Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">mimir_v2.py</div>
+                <div class="mock-clf-desc">Official NLP • Generative AI Text Detector</div>
+              </div>
+              <span class="mock-badge-status ready">Ready</span>
+            </div>
+            <div class="mock-clf-entry">
+              <div class="mock-clf-meta">
+                <div class="mock-clf-filename">custom_spider_filter.py</div>
+                <div class="mock-clf-desc">User Trained / Bellows • Arachnid Detector</div>
+              </div>
+              <span class="mock-badge-status custom">Custom</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bellows Panel Mock -->
+      <div class="mock-section " id="mock-sec-bellows">
+        <div class="mock-card mock-bellows-card">
+          <div class="mock-bellows-tag">NO-CODE AI STUDIO</div>
+          <div class="mock-bellows-heading">FvF Bellows</div>
+          <p class="mock-bellows-summary">Train bespoke neural classifiers locally without writing any code.</p>
+          <button type="button" class="mock-bellows-action">Launch Bellows Trainer ↗</button>
+        </div>
+      </div>
+
+      <!-- Misclassification Reporting Panel Mock -->
+      <div class="mock-section mock-target-active" id="mock-sec-reporting">
+        <div class="mock-card mock-collapsible-card">
+          <div class="mock-collapsible-header">
+            <span class="mock-arrow">▼</span>
+            <span class="mock-section-title">Misclassification reporting</span>
+          </div>
+          <div class="mock-collapsible-content">
+            <div class="mock-card-row">
+              <span class="mock-row-label">Enable misclassification reporting</span>
+              <div class="mock-mini-switch active"><span class="mock-mini-knob"></span></div>
+            </div>
+            <div class="mock-hint">Enables right-click reporting to the public community dataset.</div>
+            <div class="mock-token-group">
+              <div class="mock-token-label">Hugging Face Access Token (Write)</div>
+              <div class="mock-token-input-wrap">
+                <input type="text" class="mock-input-field" value="hf_••••••••••••••••••••••••" readonly />
+                <span class="mock-badge-verified">✓ Verified</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+              </div>
+            </div>
+          </article>
+
+          <!-- Guide Navigation Footer -->
+          <footer class="guide-footer-nav">
+            <button type="button" class="btn-fire-secondary" id="back-to-step2-btn">
+              <span>&larr; Back to Models</span>
+            </button>
+            <button type="button" class="btn-fire" id="finish-setup-btn">
+              <span>Proceed to Browsing &rarr;</span>
+            </button>
+          </footer>
+
+        </div>
+      </section>
+
+
+
+
+      <!-- ==================================================================
+
+           SCREEN 4: FINAL READY PAGE + OPTIONAL KO-FI SUPPORT
+
+           ================================================================== -->
+
+      <section class="wizard-screen" id="screen-4" data-screen="4">
+
+        <div class="glass-card-3d ready-hero-card" data-tilt>
+
+          <div class="ready-check-orb" style="background: transparent; border: none; box-shadow: none;">
+
+            <img src="./assets/icon.svg" alt="Fire vs Fire Logo" style="width: 76px; height: 76px; object-fit: contain;" />
+
+          </div>
+
+          <h1 class="display-title" style="margin-bottom: 14px;">
+
+            Fire vs Fire is now ready to go, you can close this page
+
+          </h1>
+
+          <p class="lead-subtitle" style="max-width: 700px; margin: 0 auto;" id="final-ready-summary">
+
+            Your extension is ready to scan. Open any website to see Fire vs Fire classify content locally on your hardware.
+
+          </p>
+
+          <div style="margin-top: 24px; display: flex; justify-content: center; gap: 14px; flex-wrap: wrap;">
+
+            <a href="./feed.html" class="btn-fire" style="display: inline-flex;">
+
+              <span>🧪 Test Extension on Sample Feed →</span>
+
+            </a>
+
+            <button type="button" class="btn-ember-outline" id="goto-guide-btn" style="display: inline-flex;">
+
+              <span>📖 Extension &amp; Host Guide</span>
+
+            </button>
+
+          </div>
+
+        </div>
+
+
+
+        <!-- Optional Ko-fi Support Card with Explicit Non-Paywall Guarantee -->
+
+        <div class="glass-card-3d kofi-support-card" data-tilt>
+
+          <div>
+
+            <h2 style="font-size: 1.65rem; font-weight: 800; margin-bottom: 14px;">
+
+              Help support Me &amp; my projects
+
+            </h2>
+
+            <p style="color: var(--text-secondary); font-size: 0.98rem; line-height: 1.6; margin-bottom: 16px;">
+
+              Fire vs Fire and all first-party models (Heimdall V2, Spider, and the upcoming Mímir , Huginn , and Bragi) are built independently and given to the community for free.
+
+            </p>
+
+
+
+            <div class="ethical-pledge-box" style="margin-bottom: 16px;">
+
+              <strong>💚 100% Free Forever — Zero Paywalls:</strong><br />
+
+              Making a donation on Ko-fi is purely optional to support me and my future projects. Making a payment will not unlock any additional features, models, or higher speeds.
+
+            </div>
+
+
+
+            <div style="margin-top: 22px;">
+
+              <a
+
+                href="https://luckycowmoo.github.io/simple-page/"
+
+                target="_blank"
+
+                rel="noopener noreferrer"
+
+                class="btn-fire"
+
+                style="display: inline-flex;"
+
+              >
+
+                <span>Check out my other projects</span>
+
+              </a>
+
+            </div>
+
+          </div>
+
+
+
+          <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%;">
+
+            <iframe
+
+              id="kofiframe"
+
+              src="https://ko-fi.com/leaharmstrong/?hidefeed=true&widget=true&embed=true"
+
+              style="border: none; width: 100%; max-width: 320px; height: 520px; background: #ffffff; border-radius: 18px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);"
+
+              title="Support Leah Armstrong"
+
+              loading="lazy"
+
+            ></iframe>
+
+            <a
+
+              href="https://ko-fi.com/leaharmstrong"
+
+              target="_blank"
+
+              rel="noopener noreferrer"
+
+              style="margin-top: 10px; font-size: 0.8rem; color: #ffb38a; text-decoration: underline;"
+
+            >
+
+              Open Ko-fi in new tab ↗
+
+            </a>
+
+          </div>
+
+        </div>
+
+      </section>
+
+    </div>
+
+
+
+    <script src="./app.js?v=2.2.3"></script>
+
+  </body>
+
+</html>
+

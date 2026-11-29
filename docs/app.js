@@ -1143,6 +1143,95 @@ async function runFinishSetup() {
 // NAVIGATION & WIZARD SCREEN MANAGEMENT
 // ============================================================================
 
+
+// ============================================================================
+// SCREEN 3: GUIDE & MAGNETIC MOCK OPTIONS ENGINE
+// ============================================================================
+
+let guideMockupsInitialized = false;
+
+function initGuideMockups() {
+  const viewports = document.querySelectorAll('.mock-options-viewport');
+  if (!viewports.length) return;
+
+  function snapViewport(viewport) {
+    const targetId = viewport.dataset.targetSec;
+    if (!targetId) return;
+    const targetEl = viewport.querySelector('#' + targetId);
+    if (!targetEl) return;
+    const top = targetEl.offsetTop - 10;
+    viewport.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+
+  viewports.forEach((vp) => {
+    // Initial alignment
+    setTimeout(() => snapViewport(vp), 150);
+
+    // Magnetic scroll-back behavior:
+    // If the user scrolls inside the mock window, wait 1.2s then magnetically snap back
+    if (!vp.dataset.magnetBound) {
+      vp.dataset.magnetBound = 'true';
+      let snapTimer = null;
+      vp.addEventListener('scroll', () => {
+        clearTimeout(snapTimer);
+        snapTimer = setTimeout(() => {
+          snapViewport(vp);
+        }, 1200);
+      }, { passive: true });
+    }
+  });
+
+  if (guideMockupsInitialized) return;
+  guideMockupsInitialized = true;
+
+  // Wire up quick-nav pills for smooth scrolling and pill activation
+  const navPills = document.querySelectorAll('.guide-nav-pill');
+  navPills.forEach((pill) => {
+    pill.addEventListener('click', (e) => {
+      e.preventDefault();
+      const href = pill.getAttribute('href');
+      const targetPanel = document.querySelector(href);
+      if (targetPanel) {
+        targetPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        navPills.forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+
+        // Immediately trigger snap in this panel's mockup
+        const vp = targetPanel.querySelector('.mock-options-viewport');
+        if (vp) {
+          setTimeout(() => snapViewport(vp), 250);
+        }
+      }
+    });
+  });
+
+  // IntersectionObserver to auto-update active pill and snap when scrolling the guide
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.25) {
+          const panelId = entry.target.id;
+          navPills.forEach((pill) => {
+            if (pill.getAttribute('href') === '#' + panelId) {
+              pill.classList.add('active');
+            } else {
+              pill.classList.remove('active');
+            }
+          });
+          const vp = entry.target.querySelector('.mock-options-viewport');
+          if (vp) {
+            snapViewport(vp);
+          }
+        }
+      });
+    }, { threshold: [0.25, 0.5] });
+
+    document.querySelectorAll('.guide-panel').forEach((panel) => {
+      observer.observe(panel);
+    });
+  }
+}
+
 function goToScreen(stepNumber) {
   currentScreen = stepNumber;
 
@@ -1150,6 +1239,10 @@ function goToScreen(stepNumber) {
     const s = Number(sec.dataset.screen);
     sec.classList.toggle('active', s === stepNumber);
   });
+
+  if (stepNumber === 3) {
+    initGuideMockups();
+  }
 
   if (stepNumber === 2) {
     if (buildRenderFingerprint() !== lastRenderFingerprint && activeDownloads.size === 0 && activeHolds.size === 0) {
@@ -1320,17 +1413,7 @@ function init() {
   });
   document.getElementById('goto-guide-btn')?.addEventListener('click', () => goToScreen(3));
 
-  const helpfulBtn = document.getElementById('forum-helpful-btn');
-  if (helpfulBtn) {
-    let count = 42;
-    helpfulBtn.addEventListener('click', () => {
-      if (!helpfulBtn.classList.contains('voted')) {
-        helpfulBtn.classList.add('voted');
-        count += 1;
-        helpfulBtn.innerHTML = `<span class="helpful-thumb">✓</span> <span>Helpful Guide (${count})</span>`;
-      }
-    });
-  }
+// Guide mockups initialized via goToScreen(3)
 
   // Bypass link for users who already installed or are testing
   const forceBtn = document.getElementById('force-proceed-models-btn');

@@ -36,6 +36,20 @@ const pauseBelowThresholdInput = document.getElementById('pauseBelowThreshold');
 const batteryThresholdSelect = document.getElementById('batteryThreshold');
 
 let isHostConnected = false;
+let calloutAllowed = false;
+
+function updateCalloutVisibility() {
+  const calloutEl = document.getElementById('host-disconnected-callout');
+  if (calloutEl) {
+    calloutEl.hidden = !calloutAllowed || isHostConnected;
+  }
+}
+
+// Wait 3 seconds before allowing the disconnected callout to appear
+setTimeout(() => {
+  calloutAllowed = true;
+  updateCalloutVisibility();
+}, 3000);
 let isClassifying = false;
 let classifyCount = 0;
 let isPowerPaused = false;
@@ -428,10 +442,7 @@ function updateHeaderStatus() {
     }
   }
 
-  const calloutEl = document.getElementById('host-disconnected-callout');
-  if (calloutEl) {
-    calloutEl.hidden = isHostConnected;
-  }
+  updateCalloutVisibility();
 }
 
 function setRunState(isLoading, activeCount = 0) {

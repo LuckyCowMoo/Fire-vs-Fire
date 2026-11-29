@@ -10,7 +10,6 @@
         if (!isConnected) {
           runStateEl.className = 'run-state disconnected';
           runStateTextEl.textContent = 'Native Host Disconnected';
-          if (calloutEl) calloutEl.hidden = false;
         } else {
           runStateEl.className = 'run-state idle';
           runStateTextEl.textContent = 'Connected \u2014 Idle';

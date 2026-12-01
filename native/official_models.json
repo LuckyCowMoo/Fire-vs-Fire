@@ -34,6 +34,12 @@
           "required": true
         },
         {
+          "type": "support_py",
+          "relative_path": "native/classifiers/_heimdall_base.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_base.py",
+          "required": true
+        },
+        {
           "type": "weights_pt",
           "relative_path": "native/classifiers/fvf_heimdall_02_best.pt",
           "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_02_best.pt",
@@ -77,6 +83,12 @@
           "type": "support_py",
           "relative_path": "native/classifiers/_heimdall_arch.py",
           "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_arch.py",
+          "required": true
+        },
+        {
+          "type": "support_py",
+          "relative_path": "native/classifiers/_heimdall_base.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_base.py",
           "required": true
         },
         {
@@ -126,6 +138,12 @@
           "required": true
         },
         {
+          "type": "support_py",
+          "relative_path": "native/classifiers/_heimdall_base.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_base.py",
+          "required": true
+        },
+        {
           "type": "weights_pt",
           "relative_path": "native/classifiers/fvf_heimdall_04_best.pt",
           "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_best.pt",
@@ -163,6 +181,12 @@
           "type": "support_py",
           "relative_path": "native/classifiers/_heimdall_arch.py",
           "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_arch.py",
+          "required": true
+        },
+        {
+          "type": "support_py",
+          "relative_path": "native/classifiers/_heimdall_base.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_base.py",
           "required": true
         },
         {

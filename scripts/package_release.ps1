@@ -25,22 +25,49 @@ Write-Host "`n[1/2] Creating Browser Extension Package..." -ForegroundColor Yell
 $extTemp = Join-Path $distDir "temp_extension"
 New-Item -ItemType Directory -Force -Path $extTemp | Out-Null
 
+# Sync official_models.json from native/ as the single source of truth
+Copy-Item -Path (Join-Path $repoRoot "native\official_models.json") -Destination (Join-Path $repoRoot "docs\official_models.json") -Force
+
 $extFiles = @(
     "manifest.json",
     "package.json",
-    "LICENSE",
-    "Fire Vs Fire green.svg",
-    "Fire Vs Fire red.svg"
+    "LICENSE"
 )
 foreach ($f in $extFiles) {
     $srcPath = Join-Path $repoRoot $f
     if (Test-Path $srcPath) { Copy-Item -Path $srcPath -Destination $extTemp }
 }
 
-$extDirs = @("background", "content", "options", "shared", "icons", "docs")
+$extDirs = @("background", "content", "options", "shared", "icons")
 foreach ($d in $extDirs) {
     $srcPath = Join-Path $repoRoot $d
     if (Test-Path $srcPath) { Copy-Item -Path $srcPath -Destination $extTemp -Recurse }
+}
+
+# Selectively copy runtime docs/, excluding showcase/store/forensic assets
+$docsSrc = Join-Path $repoRoot "docs"
+$docsDst = Join-Path $extTemp "docs"
+if (Test-Path $docsSrc) {
+    New-Item -ItemType Directory -Force -Path $docsDst | Out-Null
+    $excludedRootFiles = @("showcase.html", "showcase.css", "showcase.js", "test.html", "test.js")
+    $excludedAssetFiles = @("ai-balenciaga-pope.jpg", "real-polar-bear.jpg", "preview-fire.jpg")
+    Get-ChildItem -Path $docsSrc -Recurse | Where-Object {
+        $rel = $_.FullName.Substring($docsSrc.Length + 1)
+        if ($rel -match '^(store_screenshots|assets\\forensics)(\\|$)') { return $false }
+        if (-not $_.PSIsContainer) {
+            if ($rel -notmatch '\\' -and $excludedRootFiles -contains $_.Name) { return $false }
+            if ($rel -match '^assets\\' -and ($excludedAssetFiles -contains $_.Name -or $_.Name -match '^(ai|real)_.*\.(png|jpg)$')) { return $false }
+        }
+        return $true
+    } | ForEach-Object {
+        $rel = $_.FullName.Substring($docsSrc.Length + 1)
+        $targetPath = Join-Path $docsDst $rel
+        if ($_.PSIsContainer) {
+            if (!(Test-Path $targetPath)) { New-Item -ItemType Directory -Force -Path $targetPath | Out-Null }
+        } else {
+            Copy-Item -Path $_.FullName -Destination $targetPath -Force
+        }
+    }
 }
 
 $extZip = Join-Path $distDir "FireVsFire-BrowserExtension.zip"
@@ -74,6 +101,8 @@ Get-ChildItem -Path $nativeSrc -Recurse | Where-Object {
     $_.FullName -notmatch '\\bellows_cache(\\|$)' -and
     $_.FullName -notmatch '\\bellows_jobs(\\|$)' -and
     $_.Name -notmatch '^bellows_' -and
+    $_.Name -ne 'quantize_onnx.py' -and
+    $_.Name -notmatch '^\.' -and
     $_.Extension -notin @('.pt', '.pth', '.onnx', '.data', '.log', '.joblib', '.safetensors', '.bin')
 } | ForEach-Object {
     $relPath = $_.FullName.Substring($nativeSrc.Length + 1)
@@ -82,6 +111,17 @@ Get-ChildItem -Path $nativeSrc -Recurse | Where-Object {
         if (!(Test-Path $targetPath)) { New-Item -ItemType Directory -Force -Path $targetPath | Out-Null }
     } else {
         Copy-Item -Path $_.FullName -Destination $targetPath -Force
+    }
+}
+
+# Sanitize native host manifests inside staging folder so personal local paths are never packaged
+Get-ChildItem -Path $nativeDst -Filter "manifest.*.json" -File | ForEach-Object {
+    try {
+        $manifestObj = Get-Content -Path $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        $manifestObj.path = "run_host.bat"
+        $manifestObj | ConvertTo-Json -Depth 5 | Set-Content -Path $_.FullName -Encoding UTF8
+    } catch {
+        Write-Warning "Failed to sanitize $($_.Name): $_"
     }
 }
 

@@ -75,6 +75,11 @@ let cachedImages = [];           // Legacy compatibility array
 let cachedTextSections = [];     // Legacy compatibility array
 let elementMap = new Map();      // Maps itemId to DOM elements
 let elementToItemId = new WeakMap(); // Reverse lookup: DOM element -> itemId
+let imageBySrcIndex = new Map(); // Reverse lookup: image src/currentSrc -> Set<HTMLImageElement>
+let elementIndexedSrcs = new WeakMap(); // Tracks indexed src keys per element for O(1) cleanup
+let pendingUnloadedImages = new Map(); // imgEl -> { onImageReady, attempts }
+let pendingUnloadedImagesTimer = null;
+let lastFullDomScanAt = 0;
 let hoverHandlerAttached = false; // Tracks whether a global hover handler is active already
 let currentHoverEl = null;       // Tracks the current hovered AI-detected element
 let hoverRafPending = false;     // Throttle pointermove/scroll hover updates to one per frame
@@ -88,29 +93,23 @@ const HOVER_PRIORITY_DWELL_MS = 120;
 let scanPaused = false;            // Pause periodic scans while tab is hidden
 let settingsLoaded = false;        // Guard against classifying with unloaded default ensembles
 let processedImages = new WeakSet(); // WeakSet: elements automatically GC'd when removed from DOM
-let activeJobIds = new Set();    // Legacy job ID tracking
 let itemResults = new Map();     // itemId -> { modality, ensembles: { ensembleId: { score, label, displayLabel } } }
 let pendingItemIds = new Set();  // Item IDs queued for classification (awaiting result)
 let lastEnsembleSignature = null;
 let lastEnsembleStyleSignature = null;
 let ensembleByIdCache = null;
 let seenTextContent = new Set();
-let activeJobTimeouts = new Map();
 let hoverPointerHandler = null;
 let hoverScrollHandler = null;
 let hoverMouseLeaveHandler = null;
 let aiDetectedImageCount = 0;
 let lastContextMenuState = null;
-const JOB_TRACKING_MS = 5 * 60 * 1000;
 
 /**
  * OBSERVERS - Monitor page for dynamic content & viewport visibility
  */
 let mutationObserver = null;     // Watches for new page updates
 let intersectionObserver = null; // Watches for images entering viewport (lazy load + P1 viewport priority boost)
-let pendingClassification = [];   // Legacy queue
-let pendingTextSections = [];    // Legacy queue
-let classificationTimeout = null;
 let scanIntervalId = null;       // Periodic scan interval
 let seenImageUrls = new Set();   // Image URLs already queued or classified
 let pendingMutations = [];       // Batched MutationObserver records
@@ -119,7 +118,7 @@ const MUTATION_FLUSH_MS = 120;
 const TEXT_STREAM_SETTLE_MS = 650;
 const TEXT_GROWTH_RECLASSIFY_DELTA = 40;
 const MAX_ITEM_RESULTS = 3000;
-const PERIODIC_SCAN_MS = 3500;
+const PERIODIC_SCAN_MS = 8000;
 
 let processedTextElements = new WeakSet();
 let streamingTextElements = new Map(); // Element -> { timerId, lastMutatedAt }
@@ -255,6 +254,35 @@ function isSameResponsiveImageAsset(urlA, urlB, el = null) {
   return false;
 }
 
+function indexImageSrc(srcKey, el) {
+  if (!srcKey || !el) return;
+  let set = imageBySrcIndex.get(srcKey);
+  if (!set) {
+    set = new Set();
+    imageBySrcIndex.set(srcKey, set);
+  }
+  set.add(el);
+  let tracked = elementIndexedSrcs.get(el);
+  if (!tracked) {
+    tracked = new Set();
+    elementIndexedSrcs.set(el, tracked);
+  }
+  tracked.add(srcKey);
+}
+
+function unindexImageElement(el) {
+  const tracked = elementIndexedSrcs.get(el);
+  if (!tracked) return;
+  for (const srcKey of tracked) {
+    const set = imageBySrcIndex.get(srcKey);
+    if (set) {
+      set.delete(el);
+      if (set.size === 0) imageBySrcIndex.delete(srcKey);
+    }
+  }
+  elementIndexedSrcs.delete(el);
+}
+
 function trackElement(itemId, element) {
   if (!itemId || !element) return;
   const existing = elementMap.get(itemId);
@@ -266,6 +294,11 @@ function trackElement(itemId, element) {
     elementMap.set(itemId, new Set([existing, element]));
   }
   elementToItemId.set(element, itemId);
+  if (element.tagName?.toLowerCase() === 'img') {
+    indexImageSrc(itemId, element);
+    if (element.currentSrc && element.currentSrc !== itemId) indexImageSrc(element.currentSrc, element);
+    if (element.src && element.src !== itemId) indexImageSrc(element.src, element);
+  }
 }
 
 function getElementsForItem(itemId) {
@@ -357,6 +390,8 @@ function releaseElementTracking(el) {
   }
 
   if (el.tagName?.toLowerCase() === 'img') {
+    unindexImageElement(el);
+    pendingUnloadedImages.delete(el);
     if (el.classList.contains('ai-detected')) {
       aiDetectedImageCount = Math.max(0, aiDetectedImageCount - 1);
       VE.clearImageStyles(el);
@@ -380,6 +415,8 @@ function cleanupRemovedSubtree(node) {
 
   releaseElementTracking(node);
 
+  if (!node.firstElementChild) return;
+  if (elementMap.size === 0 && streamingTextElements.size === 0 && pendingUnloadedImages.size === 0) return;
   if (typeof node.querySelector !== 'function') return;
   if (!node.querySelector('img') && !node.querySelector(TU.TEXT_SELECTORS)) return;
 
@@ -1688,6 +1725,40 @@ function resolveInvestigatorImageUrl(el, baseSrc, nw, nh) {
   return null;
 }
 
+function schedulePendingUnloadedImageCheck(el, onImageReady) {
+  if (!el || !onImageReady) return;
+  pendingUnloadedImages.set(el, { onImageReady, attempts: 0 });
+  if (pendingUnloadedImagesTimer) return;
+  pendingUnloadedImagesTimer = setInterval(() => {
+    if (pendingUnloadedImages.size === 0 || !settings.enabled || isBellowsCollectorActive()) {
+      if (pendingUnloadedImages.size === 0) {
+        clearInterval(pendingUnloadedImagesTimer);
+        pendingUnloadedImagesTimer = null;
+      }
+      return;
+    }
+    for (const [imgEl, entry] of pendingUnloadedImages.entries()) {
+      if (!imgEl || !imgEl.isConnected) {
+        pendingUnloadedImages.delete(imgEl);
+        continue;
+      }
+      if ((imgEl.naturalWidth || 0) > 0 && (imgEl.naturalHeight || 0) > 0) {
+        pendingUnloadedImages.delete(imgEl);
+        entry.onImageReady();
+        continue;
+      }
+      entry.attempts += 1;
+      if (entry.attempts >= 12) {
+        pendingUnloadedImages.delete(imgEl);
+      }
+    }
+    if (pendingUnloadedImages.size === 0) {
+      clearInterval(pendingUnloadedImagesTimer);
+      pendingUnloadedImagesTimer = null;
+    }
+  }, 250);
+}
+
 function processImageElement(el, isLazy = false) {
   if (!settingsLoaded) return null;
   if (isBellowsCollectorActive()) return null;
@@ -1720,6 +1791,7 @@ function processImageElement(el, isLazy = false) {
       el.dataset.aiLoadListenerAttached = 'true';
 
       const onImageReady = () => {
+        pendingUnloadedImages.delete(el);
         if (!el.isConnected) return;
         const curNw = el.naturalWidth || 0;
         const curNh = el.naturalHeight || 0;
@@ -1731,21 +1803,21 @@ function processImageElement(el, isLazy = false) {
       };
 
       el.addEventListener('load', onImageReady, { once: true });
-      el.addEventListener('error', () => { unobserveImage(el); }, { once: true });
+      el.addEventListener('error', () => {
+        pendingUnloadedImages.delete(el);
+        unobserveImage(el);
+      }, { once: true });
 
       if (typeof el.decode === 'function') {
         el.decode().then(onImageReady).catch(() => {});
       }
 
-      // Fast and staggered checks for lazy/virtualized images (e.g. YouTube sidebar & scroll feed)
+      // Single shared lazy/virtualized poller instead of 4 timers per unloaded image
       requestAnimationFrame(() => {
         if (el.naturalWidth > 0 && el.naturalHeight > 0) {
           onImageReady();
         } else {
-          setTimeout(onImageReady, 200);
-          setTimeout(onImageReady, 650);
-          setTimeout(onImageReady, 1500);
-          setTimeout(onImageReady, 2800);
+          schedulePendingUnloadedImageCheck(el, onImageReady);
         }
       });
     }
@@ -2044,15 +2116,29 @@ function applyStylesForItem(itemId) {
   const elements = getElementsForItem(itemId).filter((el) => el && el.isConnected && !(typeof el.closest === 'function' && el.closest('#fvf-community-report-backdrop')));
   if (!elements.length) {
     if (entry.modality === 'image') {
-      const liveImgs = Array.from(document.querySelectorAll('img')).filter((img) => {
-        if (typeof img.closest === 'function' && img.closest('#fvf-community-report-backdrop')) return false;
-        const cSrc = img.currentSrc || '';
-        const sSrc = img.src || (img.getAttribute && img.getAttribute('src')) || '';
-        if (cSrc === itemId || sSrc === itemId) return true;
-        if (isSameResponsiveImageAsset(itemId, cSrc || sSrc, img)) return true;
-        const srcset = (img.getAttribute && (img.getAttribute('srcset') || img.getAttribute('data-srcset'))) || '';
-        return Boolean(srcset && srcset.includes(itemId));
-      });
+      const indexedSet = imageBySrcIndex.get(itemId);
+      let liveImgs = [];
+      if (indexedSet && indexedSet.size > 0) {
+        for (const img of indexedSet) {
+          if (img && img.isConnected && !(typeof img.closest === 'function' && img.closest('#fvf-community-report-backdrop'))) {
+            liveImgs.push(img);
+          } else {
+            indexedSet.delete(img);
+          }
+        }
+        if (indexedSet.size === 0) imageBySrcIndex.delete(itemId);
+      }
+      if (!liveImgs.length) {
+        liveImgs = Array.from(document.querySelectorAll('img')).filter((img) => {
+          if (typeof img.closest === 'function' && img.closest('#fvf-community-report-backdrop')) return false;
+          const cSrc = img.currentSrc || '';
+          const sSrc = img.src || (img.getAttribute && img.getAttribute('src')) || '';
+          if (cSrc === itemId || sSrc === itemId) return true;
+          if (isSameResponsiveImageAsset(itemId, cSrc || sSrc, img)) return true;
+          const srcset = (img.getAttribute && (img.getAttribute('srcset') || img.getAttribute('data-srcset'))) || '';
+          return Boolean(srcset && srcset.includes(itemId));
+        });
+      }
       if (liveImgs.length) {
         liveImgs.forEach((img) => {
           trackElement(itemId, img);
@@ -2440,11 +2526,15 @@ function initAutoExtract() {
 
 let scrollScanThrottleTimer = null;
 let scrollScanTrailingTimer = null;
+let lastScrollScanAt = 0;
 
 function triggerLightweightDomScan() {
   if (!settingsLoaded) return;
   if (scanPaused && !document.hidden) scanPaused = false;
   if (scanPaused || !settings.enabled || isBellowsCollectorActive()) return;
+  const now = Date.now();
+  if (now - lastFullDomScanAt < 180) return;
+  lastFullDomScanAt = now;
   if (hasActiveModality('image')) {
     const newImages = scanAllImages();
     if (newImages.length > 0) {
@@ -2486,17 +2576,20 @@ function startDynamicDetection() {
 
     const onScrollActivity = () => {
       if (scanPaused || !settings.enabled || isBellowsCollectorActive()) return;
-      if (!scrollScanThrottleTimer) {
+      const now = Date.now();
+      if (now - lastScrollScanAt >= 350 && !scrollScanThrottleTimer) {
         scrollScanThrottleTimer = setTimeout(() => {
           scrollScanThrottleTimer = null;
+          lastScrollScanAt = Date.now();
           triggerLightweightDomScan();
-        }, 300);
+        }, 80);
       }
       if (scrollScanTrailingTimer) clearTimeout(scrollScanTrailingTimer);
       scrollScanTrailingTimer = setTimeout(() => {
         scrollScanTrailingTimer = null;
+        lastScrollScanAt = Date.now();
         triggerLightweightDomScan();
-      }, 260);
+      }, 280);
     };
 
     const onSpaNavigation = () => {
@@ -2522,7 +2615,7 @@ function startDynamicDetection() {
   }
 
   if (scanIntervalId) clearInterval(scanIntervalId);
-  scanIntervalId = setInterval(() => {
+  const runPeriodicSweep = () => {
     if (scanPaused && !document.hidden) scanPaused = false;
     if (scanPaused || !settings.enabled || isBellowsCollectorActive()) return;
     cleanupStaleEntries();
@@ -2537,6 +2630,14 @@ function startDynamicDetection() {
       if (newText.length > 0) {
         scheduleTextClassification(newText);
       }
+    }
+    lastFullDomScanAt = Date.now();
+  };
+  scanIntervalId = setInterval(() => {
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(runPeriodicSweep, { timeout: 1500 });
+    } else {
+      setTimeout(runPeriodicSweep, 0);
     }
   }, PERIODIC_SCAN_MS);
 }
@@ -2563,6 +2664,7 @@ function performInitialExtraction() {
     return;
   }
 
+  lastFullDomScanAt = Date.now();
   const initialImages = hasImages ? scanAllImages() : [];
   const initialTextSections = hasText ? extractLongText() : [];
 
@@ -3006,28 +3108,6 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
       return false;
     }
 
-    if (message.type === 'CLASSIFY_RESULT_CHUNK') {
-      if (!settings.enabled) return false;
-      const payload = message.payload;
-      if (payload && payload.jobId && activeJobIds.size > 0 && !activeJobIds.has(payload.jobId)) {
-        return false;
-      }
-      applyResultChunk(payload);
-      return false;
-    }
-
-    if (message.type === 'CLASSIFY_JOB_COMPLETE') {
-      const payload = message.payload;
-      if (payload && payload.jobId) {
-        activeJobIds.delete(payload.jobId);
-        if (activeJobTimeouts.has(payload.jobId)) {
-          clearTimeout(activeJobTimeouts.get(payload.jobId));
-          activeJobTimeouts.delete(payload.jobId);
-        }
-      }
-      return false;
-    }
-
     if (message.type === 'RECLASSIFY_ALL') {
       reloadSettingsAndRescan();
       if (typeof sendResponse === 'function') sendResponse({ success: true });
@@ -3049,13 +3129,6 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
     }
 
     if (message.type === 'CANCEL_ALL_CLASSIFICATIONS') {
-      activeJobIds.clear();
-      pendingClassification = [];
-      pendingTextSections = [];
-      if (classificationTimeout) {
-        clearTimeout(classificationTimeout);
-        classificationTimeout = null;
-      }
       pendingItemIds.clear();
       clearHoverPriority();
       updateHoverHandlerAttachment();
@@ -3719,19 +3792,20 @@ function resetState() {
   cachedTextSections = [];
   elementMap.clear();
   elementToItemId = new WeakMap();
+  imageBySrcIndex.clear();
+  elementIndexedSrcs = new WeakMap();
+  pendingUnloadedImages.clear();
+  if (pendingUnloadedImagesTimer) {
+    clearInterval(pendingUnloadedImagesTimer);
+    pendingUnloadedImagesTimer = null;
+  }
+  lastFullDomScanAt = 0;
   processedImages = new WeakSet();
   processedTextElements = new WeakSet();
   clearAllStreamingTextElements();
   elementClassifiedMeta = new WeakMap();
   seenTextContent.clear();
   seenImageUrls.clear();
-  pendingClassification = [];
-  pendingTextSections = [];
-  for (const timeoutId of activeJobTimeouts.values()) {
-    clearTimeout(timeoutId);
-  }
-  activeJobTimeouts.clear();
-  activeJobIds.clear();
   itemResults.clear();
   pendingItemIds.clear();
   aiDetectedImageCount = 0;
@@ -3741,10 +3815,6 @@ function resetState() {
   lastContextMenuPoint = null;
   lastContextMenuResolvedImage = null;
   lastContextMenuResolvedText = null;
-  if (classificationTimeout) {
-    clearTimeout(classificationTimeout);
-    classificationTimeout = null;
-  }
   updateHoverHandlerAttachment();
 }
 

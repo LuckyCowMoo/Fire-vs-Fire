@@ -457,11 +457,23 @@ function setRunState(isLoading, activeCount = 0) {
   updateHeaderStatus();
 }
 
+let lastRunStateSig = null;
+
 async function refreshRunState() {
   if (document.hidden) return;
   try {
     const resp = await ext.runtime.sendMessage({ type: 'GET_ACTIVITY_STATUS' });
     if (!resp || resp.ok !== true) return;
+    const p = resp.power || null;
+    const sig = JSON.stringify([
+      Boolean(resp.isLoading),
+      Math.max(0, Number(resp.activeCount) || 0),
+      typeof resp.isPaused === 'boolean' ? resp.isPaused : isPowerPaused,
+      p ? [p.is_plugged_in, p.battery_percent, p.charging] : null,
+      Boolean(enabledInput?.checked)
+    ]);
+    if (sig === lastRunStateSig) return;
+    lastRunStateSig = sig;
     isClassifying = !!resp.isLoading;
     classifyCount = Math.max(0, Number(resp.activeCount) || 0);
     if (typeof resp.isPaused === 'boolean') {
@@ -1017,21 +1029,26 @@ function getCategoryDisplayName(ensemble, index) {
   return getCategoryLabelForSelection(selectedClassifiers, labelsMap, index, ensemble.modality || 'image');
 }
 
-async function saveEnsembles() {
-  try {
-    const payload = { ensembleConfigsV2: ensembleConfigs };
-    const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
-    if (storageArea && storageArea.set) {
-      await storageArea.set(payload).catch((err) => {
-        console.warn('Failed to save ensemble configs to primary storage:', err);
-      });
+async function writeStoragePayload(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (ext.storage && ext.storage.local && ext.storage.local.set) {
+    try {
+      await ext.storage.local.set(payload);
+    } catch (e) {
+      console.error('Failed to save to local storage:', e);
     }
-    if (ext.storage && ext.storage.local && ext.storage.local !== storageArea) {
-      await ext.storage.local.set(payload).catch(() => {});
-    }
-  } catch (e) {
-    console.error('Failed to save ensemble configs:', e);
   }
+  if (ext.storage && ext.storage.sync && ext.storage.sync.set) {
+    try {
+      await ext.storage.sync.set(payload);
+    } catch (e) {
+      console.warn('Failed to save to sync storage:', e);
+    }
+  }
+}
+
+async function saveEnsembles() {
+  await writeStoragePayload({ ensembleConfigsV2: ensembleConfigs });
 }
 
 let saveEnsemblesTimer = null;
@@ -2333,21 +2350,7 @@ async function load() {
 }
 
 async function saveSetting(key, value) {
-  const payload = { [key]: value };
-  if (ext.storage && ext.storage.local && ext.storage.local.set) {
-    try {
-      await ext.storage.local.set(payload);
-    } catch (e) {
-      console.error(`Failed to save ${key} to local storage:`, e);
-    }
-  }
-  if (ext.storage && ext.storage.sync && ext.storage.sync.set) {
-    try {
-      await ext.storage.sync.set(payload);
-    } catch (e) {
-      console.warn(`Failed to save ${key} to sync storage:`, e);
-    }
-  }
+  await writeStoragePayload({ [key]: value });
 }
 
 const pendingSettingSaves = new Map();
@@ -2359,13 +2362,8 @@ function scheduleSaveSetting(key, value) {
     scheduleSaveSetting.timer = null;
     const entries = Array.from(pendingSettingSaves.entries());
     pendingSettingSaves.clear();
-    try {
-      const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
-      if (storageArea && storageArea.set && entries.length) {
-        await storageArea.set(Object.fromEntries(entries));
-      }
-    } catch (e) {
-      console.error('Failed to save settings batch:', e);
+    if (entries.length) {
+      await writeStoragePayload(Object.fromEntries(entries));
     }
   }, 100);
 }
@@ -2379,11 +2377,7 @@ function flushSaveSetting() {
   const entries = Array.from(pendingSettingSaves.entries());
   pendingSettingSaves.clear();
   if (!entries.length) return Promise.resolve();
-  const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
-  if (!storageArea || !storageArea.set) return Promise.resolve();
-  return storageArea.set(Object.fromEntries(entries)).catch((e) => {
-    console.error('Failed to flush settings batch:', e);
-  });
+  return writeStoragePayload(Object.fromEntries(entries));
 }
 
 document.addEventListener('pointerup', () => {
@@ -2505,7 +2499,7 @@ load().then(() => {
   fetchModels().catch(() => {});
 });
 refreshRunState();
-runStateTimer = setInterval(refreshRunState, 800);
+runStateTimer = setInterval(refreshRunState, 1200);
 
 if (ext && ext.storage && ext.storage.onChanged) {
   ext.storage.onChanged.addListener((changes) => {

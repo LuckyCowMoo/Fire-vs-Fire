@@ -22,21 +22,17 @@ Dynamic Prioritisation & Single-Item Streaming Architecture:
 import sys
 import json
 import copy
-import struct
 import time
 import hashlib
 import threading
 import gc
 import zipfile
 from pathlib import Path
+from collections import OrderedDict
 from io import BytesIO
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
-from collections import OrderedDict
-import base64
-import urllib.parse
 from typing import List, Dict, Any, Optional, Tuple, Set
-from PIL import Image
 from datetime import datetime
 import os
 import re
@@ -48,34 +44,24 @@ os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-# Setup logging to file
-LOG_FILE_LOCAL = Path(__file__).resolve().parent / "native_host.log"
-LOG_FILE_ROOT = Path(__file__).resolve().parent.parent / "native_host_v2.log"
-LOG_FILE_TEMP = Path(os.environ.get("TEMP", os.environ.get("TMP", "."))) / "native_host_v2.log"
-
-_log_lock = threading.Lock()
-
-
-def log(msg: str) -> None:
-    formatted = f"[{time.strftime('%H:%M:%S')}] {msg}\n"
-    with _log_lock:
-        for p in (LOG_FILE_LOCAL, LOG_FILE_ROOT, LOG_FILE_TEMP):
-            try:
-                with open(p, "a", encoding="utf-8") as f:
-                    f.write(formatted)
-                    f.flush()
-            except Exception:
-                pass
-
+from host_ipc import (
+    LOG_FILE_LOCAL,
+    LOG_FILE_ROOT,
+    LOG_FILE_TEMP,
+    log,
+    read_message,
+    send_message,
+    PacketAssembler,
+    decode_image_payload,
+)
+from content_cache import (
+    MAX_CACHE_SIZE,
+    classification_cache,
+    ContentCache,
+    build_ensemble_results,
+)
 
 log("[START] Echo Host V2 (Dynamic Prioritisation Engine) starting")
-
-# Global set to track cancelled jobs (legacy support)
-cancelled_jobs: Set[str] = set()
-
-# Legacy classification cache alias (kept for backward compatibility)
-classification_cache: Dict[Any, Any] = {}
-MAX_CACHE_SIZE = 10000
 
 # Import classifier registry and BaseClassifier
 from model_registry import get_registry
@@ -92,496 +78,6 @@ from bellows_host_handlers import (
     bellows_cleanup_storage,
     is_bellows_training_active,
 )
-
-# ============================================================================
-# Native Messaging Protocol (Thread-Safe)
-# ============================================================================
-
-# Preserve raw OS file descriptor 1 exclusively for binary Native Messaging frames,
-# and redirect both OS fd 1 and Python sys.stdout to stderr so C++ libs / subprocesses never corrupt framing.
-try:
-    _native_stdout_fd = os.dup(1)
-    os.dup2(2, 1)
-    _raw_stdout = os.fdopen(_native_stdout_fd, "wb", closefd=False)
-except OSError:
-    _raw_stdout = sys.stdout.buffer
-sys.stdout = sys.stderr
-
-_stdout_lock = threading.Lock()
-
-
-def read_message() -> Optional[Dict[str, Any]]:
-    raw_length = sys.stdin.buffer.read(4)
-    if not raw_length or len(raw_length) < 4:
-        return None
-    message_length = struct.unpack('<I', raw_length)[0]
-
-    chunks = []
-    bytes_read = 0
-    while bytes_read < message_length:
-        to_read = min(message_length - bytes_read, 65536)
-        chunk = sys.stdin.buffer.read(to_read)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        bytes_read += len(chunk)
-
-    if bytes_read < message_length:
-        log(f"[Native] Incomplete message read: expected {message_length}, got {bytes_read}")
-        return None
-
-    raw_message = b''.join(chunks).decode('utf-8')
-    return json.loads(raw_message)
-
-
-def send_message(message: Dict[str, Any]) -> None:
-    encoded = json.dumps(message, separators=(',', ':')).encode('utf-8')
-    max_safe_bytes = 750 * 1024
-    if (
-        len(encoded) >= max_safe_bytes
-        and isinstance(message, dict)
-        and 'results' in message
-        and isinstance(message['results'], list)
-    ):
-        log(f"[Native] Warning: message size ({len(encoded)} bytes) exceeds safe limit; truncating results")
-        while len(encoded) >= max_safe_bytes and len(message['results']) > 1:
-            message['results'] = message['results'][: len(message['results']) // 2]
-            encoded = json.dumps(message, separators=(',', ':')).encode('utf-8')
-    with _stdout_lock:
-        _raw_stdout.write(struct.pack('<I', len(encoded)))
-        _raw_stdout.write(encoded)
-        _raw_stdout.flush()
-
-
-# ============================================================================
-# Content-Addressed RAM Cache & In-Flight Deduplicator
-# ============================================================================
-
-class ContentCache:
-    """
-    Thread-safe in-memory LRU cache keyed by (content_hash, classifier_id)
-    and fallback (item_id, classifier_id).
-    """
-
-    def __init__(self, max_entries: int = 10000):
-        self.max_entries = max_entries
-        self._lock = threading.Lock()
-        # (content_hash, classifier_id) -> {"score": float, "label": str, "model_name": str, "timestamp": float}
-        self._by_hash: "OrderedDict[Tuple[str, str], Dict[str, Any]]" = OrderedDict()
-        # item_id -> content_hash (allows instant lookup by itemId before/after hashing)
-        self._item_to_hash: "OrderedDict[str, str]" = OrderedDict()
-
-    @staticmethod
-    def compute_content_hash(modality: str, raw_bytes_or_text: Any, fallback_id: str = "") -> str:
-        h = hashlib.sha256()
-        h.update(modality.encode("utf-8", errors="ignore"))
-        h.update(b":")
-        if isinstance(raw_bytes_or_text, bytes):
-            h.update(raw_bytes_or_text)
-        elif isinstance(raw_bytes_or_text, str) and raw_bytes_or_text:
-            h.update(raw_bytes_or_text.encode("utf-8", errors="ignore"))
-        else:
-            h.update(fallback_id.encode("utf-8", errors="ignore"))
-        return h.hexdigest()
-
-    def register_item_hash(self, item_id: str, content_hash: str) -> None:
-        if not item_id or not content_hash:
-            return
-        with self._lock:
-            self._item_to_hash[item_id] = content_hash
-            self._item_to_hash.move_to_end(item_id)
-            while len(self._item_to_hash) > self.max_entries * 2:
-                self._item_to_hash.popitem(last=False)
-
-    def get_classifier_score(self, content_hash: str, classifier_id: str, item_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            key = (content_hash, classifier_id)
-            if key in self._by_hash:
-                self._by_hash.move_to_end(key)
-                return self._by_hash[key]
-            if item_id and item_id in self._item_to_hash:
-                mapped_hash = self._item_to_hash[item_id]
-                alt_key = (mapped_hash, classifier_id)
-                if alt_key in self._by_hash:
-                    self._by_hash.move_to_end(alt_key)
-                    return self._by_hash[alt_key]
-        return None
-
-    def set_classifier_score(
-        self,
-        content_hash: str,
-        classifier_id: str,
-        score: float,
-        label: str,
-        model_name: str = "",
-        item_id: Optional[str] = None,
-    ) -> None:
-        if score < 0:
-            return
-        with self._lock:
-            entry = {
-                "score": round(float(score), 4),
-                "label": label or "AI generated",
-                "model_name": model_name or classifier_id,
-                "timestamp": time.time(),
-            }
-            key = (content_hash, classifier_id)
-            self._by_hash[key] = entry
-            self._by_hash.move_to_end(key)
-            if item_id:
-                self._item_to_hash[item_id] = content_hash
-                self._item_to_hash.move_to_end(item_id)
-            while len(self._by_hash) > self.max_entries:
-                self._by_hash.popitem(last=False)
-
-    def evaluate_ensembles_from_cache(
-        self,
-        content_hash: str,
-        ensembles: List[Dict[str, Any]],
-        item_id: Optional[str] = None,
-    ) -> Tuple[bool, List[Dict[str, Any]], Set[str]]:
-        """
-        Check if all classifiers required across `ensembles` are already in the cache.
-        Returns:
-            (all_cached: bool, ensemble_results: List[Dict], missing_classifiers: Set[str])
-        """
-        missing: Set[str] = set()
-        cached_per_clf: Dict[str, Dict[str, Any]] = {}
-
-        for ens in ensembles:
-            clf_ids = ens.get("classifiers") or []
-            if isinstance(clf_ids, str):
-                clf_ids = [clf_ids]
-            for cid in clf_ids:
-                if cid in cached_per_clf:
-                    continue
-                hit = self.get_classifier_score(content_hash, cid, item_id=item_id)
-                if hit is not None:
-                    cached_per_clf[cid] = hit
-                else:
-                    missing.add(cid)
-
-        if missing:
-            return False, [], missing
-
-        ensemble_results = build_ensemble_results(ensembles, cached_per_clf, duration_ms=0, cached=True)
-        return True, ensemble_results, set()
-
-    def clear_classifier(self, classifier_id: str) -> None:
-        if not classifier_id:
-            return
-        norm_target = classifier_id.replace("_", "")
-        with self._lock:
-            to_delete = [
-                k for k in self._by_hash.keys()
-                if k[1] == classifier_id or k[1].replace("_", "") == norm_target
-            ]
-            for k in to_delete:
-                self._by_hash.pop(k, None)
-
-    def clear(self) -> None:
-        with self._lock:
-            self._by_hash.clear()
-            self._item_to_hash.clear()
-            classification_cache.clear()
-
-    def size(self) -> int:
-        with self._lock:
-            return len(self._by_hash)
-
-
-def build_ensemble_results(
-    ensembles: List[Dict[str, Any]],
-    clf_scores: Dict[str, Dict[str, Any]],
-    duration_ms: int = 0,
-    cached: bool = False,
-) -> List[Dict[str, Any]]:
-    """
-    Given per-classifier scores `{clf_id: {'score': float, 'label': str}}`,
-    compute the weighted ensemble results for all requested ensembles.
-    """
-    out: List[Dict[str, Any]] = []
-    for ens in ensembles:
-        ens_id = ens.get("id") or "default_ensemble"
-        clf_ids = ens.get("classifiers") or []
-        if isinstance(clf_ids, str):
-            clf_ids = [clf_ids]
-        raw_weights = ens.get("weights")
-        if not raw_weights or not isinstance(raw_weights, list) or len(raw_weights) != len(clf_ids):
-            weights = [1.0 / max(1, len(clf_ids))] * len(clf_ids)
-        else:
-            weights = [float(w) if isinstance(w, (int, float)) and w >= 0 else 1.0 for w in raw_weights]
-
-        valid_scores: List[float] = []
-        valid_weights: List[float] = []
-        classifier_details: Dict[str, Any] = {}
-        classifier_labels: List[str] = []
-
-        for cid, w in zip(clf_ids, weights):
-            info = clf_scores.get(cid)
-            if not info:
-                continue
-            sc = float(info.get("score", -1.0))
-            lbl = info.get("label") or "AI generated"
-            if sc >= 0.0:
-                valid_scores.append(sc)
-                valid_weights.append(w)
-                classifier_details[cid] = {
-                    "score": round(sc, 4),
-                    "label": lbl,
-                }
-                if lbl:
-                    classifier_labels.append(lbl)
-
-        if valid_scores:
-            w_sum = sum(valid_weights)
-            if w_sum > 0:
-                avg_score = sum(s * (w / w_sum) for s, w in zip(valid_scores, valid_weights))
-            else:
-                avg_score = sum(valid_scores) / len(valid_scores)
-            label = "ai" if avg_score >= 0.5 else "real"
-            display_label = next(
-                (name for name in classifier_labels if name and name != "AI generated"),
-                (classifier_labels[0] if classifier_labels else "AI generated"),
-            )
-            out.append({
-                "ensembleId": ens_id,
-                "score": round(avg_score, 4),
-                "label": label,
-                "display_label": display_label,
-                "classifiers": classifier_details,
-                "model": ",".join(clf_ids),
-                "durationMs": duration_ms,
-                "cached": cached,
-            })
-        else:
-            out.append({
-                "ensembleId": ens_id,
-                "score": 0.5,
-                "label": "uncertain",
-                "display_label": "AI generated",
-                "classifiers": {},
-                "model": ",".join(clf_ids),
-                "durationMs": duration_ms,
-                "cached": cached,
-                "notes": "classifier_unavailable",
-            })
-    return out
-
-
-# ============================================================================
-# PacketAssembler (Single-Item Chunk Reassembly Under 1 MB Limit)
-# ============================================================================
-
-class PacketAssembler:
-    """
-    Reassembles single items split across multiple packets (`submitItemPacket`)
-    so large base64 images/audio/video/text never exceed browser 1 MB limits.
-    """
-
-    def __init__(self, ttl_seconds: int = 120, max_item_bytes: int = 50 * 1024 * 1024):
-        self.ttl_seconds = ttl_seconds
-        self.max_item_bytes = max_item_bytes
-        self._lock = threading.Lock()
-        self._assemblies: Dict[str, Dict[str, Any]] = {}
-
-    def _cleanup_unlocked(self) -> None:
-        now = time.time()
-        expired = [k for k, v in self._assemblies.items() if now - v["created_at"] > self.ttl_seconds]
-        for k in expired:
-            self._assemblies.pop(k, None)
-
-    def add_packet(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """
-        Add a packet from a `submitItemPacket` message.
-        Returns the complete item request dict when all packets have arrived, else None.
-        """
-        packet_id = msg.get("packetGroupId") or f"{msg.get('sourceId', 'local')}:{msg.get('pageId', '')}:{msg.get('itemId', '')}"
-        packet_index = int(msg.get("packetIndex", 0))
-        total_packets = int(msg.get("totalPackets", 1))
-        data_chunk = msg.get("dataChunk") or ""
-
-        if total_packets <= 1:
-            assembled = dict(msg)
-            assembled["data"] = data_chunk or msg.get("data") or msg.get("url") or msg.get("text") or ""
-            return assembled
-
-        with self._lock:
-            self._cleanup_unlocked()
-            entry = self._assemblies.get(packet_id)
-            if entry is None:
-                entry = {
-                    "created_at": time.time(),
-                    "total_packets": total_packets,
-                    "chunks": {},
-                    "bytes": 0,
-                    "meta": None,
-                }
-                self._assemblies[packet_id] = entry
-
-            if total_packets > 0:
-                entry["total_packets"] = total_packets
-
-            if packet_index not in entry["chunks"]:
-                chunk_len = len(data_chunk)
-                if entry["bytes"] + chunk_len > self.max_item_bytes:
-                    log(f"[PacketAssembler] Item {packet_id} exceeded max size ({self.max_item_bytes} bytes); dropping")
-                    self._assemblies.pop(packet_id, None)
-                    return None
-                entry["chunks"][packet_index] = data_chunk
-                entry["bytes"] += chunk_len
-
-            if entry["meta"] is None and (msg.get("itemId") or msg.get("modality") or msg.get("model")):
-                meta = dict(msg)
-                meta.pop("dataChunk", None)
-                entry["meta"] = meta
-            elif entry["meta"] is not None and msg.get("model") and not entry["meta"].get("model"):
-                entry["meta"]["model"] = msg.get("model")
-
-            if len(entry["chunks"]) >= entry["total_packets"]:
-                full_data = "".join(entry["chunks"].get(i, "") for i in range(entry["total_packets"]))
-                result = dict(entry["meta"] or msg)
-                result["data"] = full_data
-                self._assemblies.pop(packet_id, None)
-                return result
-
-        return None
-
-    def drop_context(self, source_id: Optional[str] = None, tab_id: Optional[Any] = None, page_id: Optional[str] = None) -> int:
-        dropped = 0
-        with self._lock:
-            to_remove = []
-            for k, v in self._assemblies.items():
-                meta = v.get("meta") or {}
-                if page_id and meta.get("pageId") == page_id:
-                    to_remove.append(k)
-                elif tab_id is not None and meta.get("tabId") == tab_id and (not source_id or meta.get("sourceId") == source_id):
-                    to_remove.append(k)
-            for k in to_remove:
-                self._assemblies.pop(k, None)
-                dropped += 1
-        return dropped
-
-
-# ============================================================================
-# Legacy JobAssembler (Kept for Backward Compatibility with Old Clients)
-# ============================================================================
-
-class JobAssembler:
-    def __init__(self, ttl_seconds: int = 300, max_bytes: int = 250 * 1024 * 1024):
-        self.ttl_seconds = ttl_seconds
-        self.max_bytes = max_bytes
-        self.jobs: Dict[str, Dict[str, Any]] = {}
-
-    def _cleanup(self) -> None:
-        now = time.time()
-        to_delete = [jid for jid, job in self.jobs.items() if now - job['created_at'] > self.ttl_seconds]
-        for job_id in to_delete:
-            self.jobs.pop(job_id, None)
-
-    def add_chunk(self, job_id: str, chunk_index: int, total_chunks: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        self._cleanup()
-        if job_id not in self.jobs:
-            self.jobs[job_id] = {
-                'created_at': time.time(),
-                'total_chunks': total_chunks,
-                'received': {},
-                'bytes': 0,
-                'model': None,
-            }
-        job = self.jobs[job_id]
-        if total_chunks and total_chunks > 0:
-            job['total_chunks'] = total_chunks
-        if chunk_index in job['received']:
-            return None
-
-        items = payload.get('items') or []
-        model = payload.get('model') or None
-        try:
-            chunk_bytes = len(json.dumps(items))
-        except Exception:
-            chunk_bytes = 0
-
-        if job['bytes'] + chunk_bytes > self.max_bytes:
-            self.jobs.pop(job_id, None)
-            return None
-
-        job['received'][chunk_index] = items
-        job['bytes'] += chunk_bytes
-        if model and job['model'] is None:
-            job['model'] = model
-
-        if len(job['received']) >= job['total_chunks']:
-            all_items = []
-            for idx in range(job['total_chunks']):
-                all_items.extend(job['received'].get(idx, []))
-            envelope = {
-                'version': 2,
-                'type': 'classify',
-                'requestId': job_id,
-                'timestamp': int(time.time() * 1000),
-                'payload': {
-                    'items': all_items,
-                    'model': job['model'] or {},
-                },
-            }
-            self.jobs.pop(job_id, None)
-            return envelope
-        return None
-
-
-# ============================================================================
-# Zero-Internet Payload Decoding (Base64 / Text Only)
-# ============================================================================
-
-def decode_image_payload(data_or_url: str) -> Tuple[Optional[Image.Image], Optional[bytes], Optional[str]]:
-    """
-    Decode an image strictly from a `data:` URI or raw base64 string.
-    External HTTP/HTTPS URLs are rejected for security (zero Native Host internet fetching).
-    Returns:
-        (pil_image, raw_bytes, error_reason)
-    """
-    if not data_or_url or not isinstance(data_or_url, str):
-        return None, None, "empty_image_payload"
-    try:
-        if data_or_url.startswith(("http://", "https://")):
-            return None, None, "remote_url_fetching_disabled_in_native_host"
-        if data_or_url.startswith("data:"):
-            header, data_part = data_or_url.split(",", 1)
-            if ";base64" in header:
-                raw = base64.b64decode(data_part)
-            else:
-                raw = urllib.parse.unquote_to_bytes(data_part)
-        else:
-            raw = base64.b64decode(data_or_url)
-        img = Image.open(BytesIO(raw)).convert("RGB")
-        return img, raw, None
-    except Exception as exc:
-        return None, None, f"decode_failed: {str(exc)[:60]}"
-
-
-def _fetch_single_image(item: Dict[str, Any]) -> tuple:
-    item_id = item.get('id')
-    url = item.get('data') or item.get('url') or ''
-    t0 = time.time()
-    img, _raw, err = decode_image_payload(url)
-    return (item_id, img, err, int((time.time() - t0) * 1000))
-
-
-def fetch_images_from_urls(image_items: List[Dict[str, Any]]) -> List[tuple]:
-    if not image_items:
-        return []
-    return [_fetch_single_image(it) for it in image_items]
-
-
-def fetch_text_from_items(text_items: List[Dict[str, Any]]) -> List[tuple]:
-    results = []
-    for item in text_items:
-        item_id = item.get('id')
-        text = item.get('text') or item.get('data') or ''
-        results.append((item_id, text, None, 0))
-    return results
-
 
 # ============================================================================
 # Multi-Model Hardware Memory Manager ("Keep the Engine Running")
@@ -1515,125 +1011,8 @@ class PriorityClassificationEngine:
 
 
 # ============================================================================
-# Legacy EnsembleClassifier & classify_items (Backward Compatibility)
+# Ensemble Normalization & Model Listing
 # ============================================================================
-
-class EnsembleClassifier:
-    def __init__(
-        self,
-        classifier_ids: List[str],
-        weights: Optional[List[float]] = None,
-        lazy_load: bool = False,
-        inactivity_timeout_minutes: int = 15,
-    ):
-        self.registry = get_registry()
-        self.classifier_ids = classifier_ids
-        self.lazy_load = lazy_load
-        self.inactivity_timeout_minutes = inactivity_timeout_minutes
-        self.last_activity_time = time.time()
-
-        if weights is None:
-            self.weights = [1.0 / max(1, len(classifier_ids))] * len(classifier_ids)
-        else:
-            total = sum(weights) or 1.0
-            self.weights = [w / total for w in weights]
-
-    def classify_batch(self, inputs: List[Any], modality: str = 'image') -> tuple:
-        self.last_activity_time = time.time()
-        n_items = len(inputs)
-        all_scores = []
-        device_info = None
-
-        for clf_id, weight in zip(self.classifier_ids, self.weights):
-            classifier = memory_manager.acquire_classifier(clf_id, lazy_load=self.lazy_load)
-            if classifier is None:
-                continue
-            supported = classifier.get_supported_modalities()
-            if modality not in supported:
-                continue
-
-            try:
-                classifier_label = classifier.get_label() or 'AI generated'
-            except Exception:
-                classifier_label = 'AI generated'
-
-            if device_info is None:
-                device_info = classifier.get_device_info()
-
-            valid_indices = [
-                i for i, inp in enumerate(inputs)
-                if inp is not None and (modality != 'text' or inp != '')
-            ]
-            valid_inputs = [inputs[i] for i in valid_indices]
-            if not valid_inputs:
-                continue
-
-            try:
-                scores = classifier.process_batch(valid_inputs, modality)
-                if scores is None:
-                    scores = [-1.0] * len(valid_inputs)
-            except Exception as e:
-                log(f"[Ensemble] {clf_id} failed during process_batch: {e}")
-                scores = [-1.0] * len(valid_inputs)
-
-            full_scores = [-1.0] * n_items
-            for idx, score in zip(valid_indices, scores):
-                full_scores[idx] = score
-
-            all_scores.append((clf_id, weight, full_scores, classifier_label))
-            if self.lazy_load:
-                memory_manager.unload_classifier(clf_id)
-
-        results = []
-        for i in range(n_items):
-            item_scores = []
-            item_weights = []
-            classifier_details = {}
-            classifier_labels = []
-
-            for clf_id, weight, scores, classifier_label in all_scores:
-                score = scores[i]
-                if score >= 0:
-                    item_scores.append(score)
-                    item_weights.append(weight)
-                    classifier_details[clf_id] = {
-                        'score': round(score, 4),
-                        'label': classifier_label or 'AI generated',
-                    }
-                    if classifier_label:
-                        classifier_labels.append(classifier_label)
-
-            if item_scores:
-                weight_sum = sum(item_weights)
-                if weight_sum > 0:
-                    normalized_weights = [w / weight_sum for w in item_weights]
-                    avg_score = sum(s * w for s, w in zip(item_scores, normalized_weights))
-                else:
-                    avg_score = 0.5
-
-                label = 'ai' if avg_score >= 0.5 else 'real'
-                display_label = next(
-                    (name for name in classifier_labels if name and name != 'AI generated'),
-                    (classifier_labels[0] if classifier_labels else 'AI generated'),
-                )
-                results.append({
-                    'score': round(avg_score, 4),
-                    'label': label,
-                    'display_label': display_label,
-                    'classifiers': classifier_details,
-                    'ensemble_size': len(item_scores),
-                })
-            else:
-                results.append({
-                    'score': 0.5,
-                    'label': 'uncertain',
-                    'display_label': 'AI generated',
-                    'classifiers': {},
-                    'ensemble_size': 0,
-                })
-
-        return results, device_info
-
 
 def _normalize_ensembles(model_config: Dict[str, Any], modality: str) -> List[Dict[str, Any]]:
     ensembles_by_modality = model_config.get('ensemblesByModality')
@@ -1665,220 +1044,6 @@ def _normalize_ensembles(model_config: Dict[str, Any], modality: str) -> List[Di
     }]
 
 
-def classify_items(envelope: Dict[str, Any], job_id: Optional[str] = None, send_chunk=None) -> Dict[str, Any]:
-    """
-    Legacy batch classification handler (kept for backward compatibility with
-    tests and legacy callers). Uses 1-by-1 streaming chunks and the shared
-    RAM ContentCache & ModelMemoryManager.
-    """
-    req_id = envelope.get('requestId')
-    job_key = job_id or req_id
-
-    if job_key in cancelled_jobs:
-        cancelled_jobs.discard(job_key)
-        return {
-            'version': 2,
-            'type': 'classifyResult',
-            'requestId': req_id,
-            'timestamp': int(time.time() * 1000),
-            'results': [],
-            'errors': [{'type': 'cancelled', 'message': 'Classification was cancelled'}],
-        }
-
-    payload = envelope.get('payload') or {}
-    items = payload.get('items') or []
-    model_config = payload.get('model') or {}
-    weights = model_config.get('weights', None)
-    lazy_load = bool(model_config.get('lazyLoad', False))
-    stream_results = bool(model_config.get('streamResults', True))
-    inactivity_timeout = int(model_config.get('inactivityTimeout', 15))
-
-    results: List[Dict[str, Any]] = []
-    errors: List[Dict[str, Any]] = []
-
-    image_items = [it for it in items if it.get('modality') == 'image' and (it.get('url') or it.get('data'))]
-    text_items = [it for it in items if it.get('modality') == 'text' and (it.get('text') or it.get('data'))]
-    other_items = [it for it in items if it not in image_items and it not in text_items]
-
-    def emit_chunk(ensemble_id: str, modality: str, chunk_results: List[Dict[str, Any]], chunk_errors: List[Dict[str, Any]]) -> bool:
-        if send_chunk and stream_results:
-            send_chunk({
-                'version': 2,
-                'type': 'classifyResultChunk',
-                'jobId': job_id or req_id,
-                'ensembleId': ensemble_id,
-                'modality': modality,
-                'timestamp': int(time.time() * 1000),
-                'results': chunk_results,
-                'errors': chunk_errors,
-            })
-            return True
-        return False
-
-    # Process image items 1-by-1 with ContentCache lookup
-    if image_items:
-        image_ensembles = _normalize_ensembles(model_config, 'image')
-        for item in image_items:
-            if job_key in cancelled_jobs:
-                cancelled_jobs.discard(job_key)
-                break
-            item_id = item.get('id')
-            raw_url = item.get('data') or item.get('url') or ''
-            img, raw_bytes, fetch_err = decode_image_payload(raw_url)
-            chash = ContentCache.compute_content_hash('image', raw_bytes if raw_bytes else raw_url, fallback_id=item_id or '')
-            if item_id:
-                content_cache.register_item_hash(item_id, chash)
-
-            all_cached, cached_ens, _ = content_cache.evaluate_ensembles_from_cache(chash, image_ensembles, item_id=item_id)
-            if all_cached and cached_ens:
-                for er in cached_ens:
-                    r = {
-                        'id': item_id,
-                        'modality': 'image',
-                        'ensembleId': er['ensembleId'],
-                        'label': er['label'],
-                        'score': er['score'],
-                        'display_label': er['display_label'],
-                        'classifiers': er['classifiers'],
-                        'model': er['model'],
-                        'durationMs': 0,
-                        'cached': True,
-                    }
-                    if not emit_chunk(er['ensembleId'], 'image', [r], []):
-                        results.append(r)
-                continue
-
-            for ensemble_cfg in image_ensembles:
-                ensemble_id = ensemble_cfg.get('id') or 'image_ensemble'
-                classifier_ids = ensemble_cfg.get('classifiers') or model_config.get('classifiers', [])
-                if isinstance(classifier_ids, str):
-                    classifier_ids = [classifier_ids]
-                ensemble_weights = ensemble_cfg.get('weights', weights)
-                if not classifier_ids:
-                    continue
-
-                if fetch_err or img is None:
-                    r = {
-                        'id': item_id,
-                        'modality': 'image',
-                        'ensembleId': ensemble_id,
-                        'label': 'uncertain',
-                        'score': 0.5,
-                        'display_label': 'AI generated',
-                        'model': ','.join(classifier_ids),
-                        'notes': fetch_err or 'decode_failed',
-                    }
-                    if not emit_chunk(ensemble_id, 'image', [r], []):
-                        results.append(r)
-                    continue
-
-                ensemble = EnsembleClassifier(classifier_ids, ensemble_weights, lazy_load, inactivity_timeout)
-                t0 = time.time()
-                batch_results, _ = ensemble.classify_batch([img], modality='image')
-                classify_ms = int((time.time() - t0) * 1000)
-                result_data = batch_results[0]
-                for cid, cdetail in (result_data.get('classifiers') or {}).items():
-                    content_cache.set_classifier_score(
-                        chash, cid, cdetail.get('score', -1.0), cdetail.get('label', 'AI generated'), item_id=item_id
-                    )
-                r = {
-                    'id': item_id,
-                    'modality': 'image',
-                    'ensembleId': ensemble_id,
-                    'label': result_data['label'],
-                    'score': result_data['score'],
-                    'display_label': result_data.get('display_label', 'AI generated'),
-                    'classifiers': result_data.get('classifiers', {}),
-                    'model': ','.join(classifier_ids),
-                    'durationMs': classify_ms,
-                }
-                if not emit_chunk(ensemble_id, 'image', [r], []):
-                    results.append(r)
-
-    if text_items:
-        text_ensembles = _normalize_ensembles(model_config, 'text')
-        for item in text_items:
-            if job_key in cancelled_jobs:
-                cancelled_jobs.discard(job_key)
-                break
-            item_id = item.get('id')
-            text_val = item.get('text') or item.get('data') or ''
-            chash = ContentCache.compute_content_hash('text', text_val, fallback_id=item_id or '')
-            if item_id:
-                content_cache.register_item_hash(item_id, chash)
-
-            all_cached, cached_ens, _ = content_cache.evaluate_ensembles_from_cache(chash, text_ensembles, item_id=item_id)
-            if all_cached and cached_ens:
-                for er in cached_ens:
-                    r = {
-                        'id': item_id,
-                        'modality': 'text',
-                        'ensembleId': er['ensembleId'],
-                        'label': er['label'],
-                        'score': er['score'],
-                        'display_label': er['display_label'],
-                        'classifiers': er['classifiers'],
-                        'model': er['model'],
-                        'durationMs': 0,
-                        'cached': True,
-                    }
-                    if not emit_chunk(er['ensembleId'], 'text', [r], []):
-                        results.append(r)
-                continue
-
-            for ensemble_cfg in text_ensembles:
-                ensemble_id = ensemble_cfg.get('id') or 'text_ensemble'
-                classifier_ids = ensemble_cfg.get('classifiers') or model_config.get('classifiers', [])
-                if isinstance(classifier_ids, str):
-                    classifier_ids = [classifier_ids]
-                ensemble_weights = ensemble_cfg.get('weights', weights)
-                if not classifier_ids:
-                    continue
-
-                ensemble = EnsembleClassifier(classifier_ids, ensemble_weights, lazy_load, inactivity_timeout)
-                t0 = time.time()
-                batch_results, _ = ensemble.classify_batch([text_val], modality='text')
-                classify_ms = int((time.time() - t0) * 1000)
-                result_data = batch_results[0]
-                for cid, cdetail in (result_data.get('classifiers') or {}).items():
-                    content_cache.set_classifier_score(
-                        chash, cid, cdetail.get('score', -1.0), cdetail.get('label', 'AI generated'), item_id=item_id
-                    )
-                r = {
-                    'id': item_id,
-                    'modality': 'text',
-                    'ensembleId': ensemble_id,
-                    'label': result_data['label'],
-                    'score': result_data['score'],
-                    'display_label': result_data.get('display_label', 'AI generated'),
-                    'classifiers': result_data.get('classifiers', {}),
-                    'model': ','.join(classifier_ids),
-                    'durationMs': classify_ms,
-                }
-                if not emit_chunk(ensemble_id, 'text', [r], []):
-                    results.append(r)
-
-    for it in other_items:
-        results.append({
-            'id': it.get('id'),
-            'modality': it.get('modality'),
-            'label': 'uncertain',
-            'score': 0.5,
-            'model': 'none',
-            'durationMs': 0,
-            'notes': 'unsupported_modality',
-        })
-
-    return {
-        'version': 2,
-        'type': 'classifyResult',
-        'requestId': req_id,
-        'timestamp': int(time.time() * 1000),
-        'results': results,
-        'errors': errors,
-    }
-
-
 def list_models(
     request_id: Optional[str] = None,
     check_updates: bool = False,
@@ -1888,16 +1053,10 @@ def list_models(
     registry = get_registry()
     available = [c for c in registry.list_available_details(force_rescan=bool(force_update_check)) if c.get("weights_ready")]
 
-    repo_root = Path(__file__).parent.parent
-    imm_dir = repo_root / 'Immage Models'
-    pt_files = []
-    if imm_dir.exists():
-        pt_files = [p.name for p in imm_dir.glob('*.pt') if p.is_file()]
-
     response: Dict[str, Any] = {
         'ok': True,
         'classifiers': available,
-        'model_files': sorted(pt_files),
+        'model_files': [],
     }
     if check_updates:
         try:
@@ -1919,6 +1078,8 @@ GITHUB_RELEASES_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/rel
 OFFICIAL_CATALOG_URL = "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/official_models.json"
 DEFAULT_HOST_FILES = (
     "native/echo_host_V2.py",
+    "native/host_ipc.py",
+    "native/content_cache.py",
     "native/model_registry.py",
     "native/official_models.json",
     "native/bellows_ethics.py",
@@ -1926,6 +1087,7 @@ DEFAULT_HOST_FILES = (
     "native/bellows_host_handlers.py",
     "native/classifiers/base_classifier.py",
     "native/classifiers/_heimdall_arch.py",
+    "native/classifiers/_heimdall_base.py",
     "native/classifiers/mimir_extractor.py",
 )
 ALLOWED_GITHUB_PREFIXES = (
@@ -3500,7 +2662,6 @@ def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
 content_cache = ContentCache(max_entries=MAX_CACHE_SIZE)
 memory_manager = ModelMemoryManager(inactivity_timeout_minutes=15.0)
 packet_assembler = PacketAssembler()
-job_assembler = JobAssembler()
 priority_engine = PriorityClassificationEngine(cache=content_cache, memory_manager=memory_manager)
 
 
@@ -3673,55 +2834,10 @@ def main() -> None:
                 send_message(bellows_cleanup_storage(msg, req_id))
                 continue
 
-            # ------------------------------------------------------------------
-            # Legacy Batch / Job Compatibility
-            # ------------------------------------------------------------------
-            elif mtype == 'classifyJobChunk':
-                job_id = msg.get('jobId') or msg.get('requestId') or f"job-{int(time.time()*1000)}"
-                chunk_index = int(msg.get('chunkIndex', 0))
-                total_chunks = int(msg.get('totalChunks', 1))
-                payload = msg.get('payload') or {}
-
-                envelope = job_assembler.add_chunk(job_id, chunk_index, total_chunks, payload)
-                if envelope:
-                    # Feed items from legacy job directly into priority engine or legacy runner
-                    items = (envelope.get('payload') or {}).get('items') or []
-                    model_cfg = (envelope.get('payload') or {}).get('model') or {}
-                    tab_id = msg.get('tabId')
-                    page_id = msg.get('pageId')
-                    if msg.get('usePriorityEngine', False):
-                        for it in items:
-                            priority_engine.submit_item({
-                                'itemId': it.get('id'),
-                                'modality': it.get('modality', 'image'),
-                                'data': it.get('data') or it.get('url') or it.get('text') or '',
-                                'tabId': tab_id,
-                                'pageId': page_id,
-                                'jobId': job_id,
-                                'inViewport': bool(it.get('inViewport', True)),
-                                'model': model_cfg,
-                            })
-                    else:
-                        classify_items(envelope, job_id=job_id, send_chunk=send_message)
-                        send_message({
-                            'version': 2,
-                            'type': 'classifyJobComplete',
-                            'jobId': job_id,
-                            'timestamp': int(time.time() * 1000),
-                        })
-                continue
-
-            elif mtype == 'classify':
-                final_resp = classify_items(msg)
-                send_message(final_resp)
-                continue
-
             elif mtype == 'cancelJob':
                 job_key = msg.get('jobId') or msg.get('requestId')
                 if job_key == 'ALL':
                     priority_engine.cancel_all()
-                elif job_key:
-                    cancelled_jobs.add(job_key)
                 send_message({
                     'ok': True,
                     'type': 'jobCancelled',

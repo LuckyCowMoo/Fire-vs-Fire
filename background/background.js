@@ -119,23 +119,9 @@ function startNativeKeepalive() {
   }, 20000);
 }
 const pendingNativeRequests = new Map();
-const pendingJobs = new Map();
-const JOB_STALE_MS = 10 * 60 * 1000;
 
 // Track current URL per tabId so we can detect top-level page navigations and drop stale queued items
 const tabLastUrl = new Map();
-
-function expireStaleJobs() {
-  const now = Date.now();
-  for (const [jobId, info] of pendingJobs) {
-    if (now - (info.createdAt || 0) > JOB_STALE_MS) {
-      pendingJobs.delete(jobId);
-      console.warn(`[Background] Expired stale job ${jobId}`);
-    }
-  }
-}
-
-setInterval(expireStaleJobs, 60000);
 
 function ensureNativePort() {
   if (nativePort) return nativePort;
@@ -186,10 +172,7 @@ function ensureNativePort() {
       const jobId = response.jobId;
       console.log(`[Native] Job ${jobId} cancellation confirmed`);
       if (jobId === 'ALL') {
-        pendingJobs.clear();
         setExactRemainingItemCount(0);
-      } else {
-        pendingJobs.delete(jobId);
       }
       return;
     }
@@ -212,27 +195,6 @@ function ensureNativePort() {
           });
         }
       } catch (_) {}
-      return;
-    }
-
-    if (resType === 'classifyResultChunk' || resType === 'classifyJobComplete') {
-      const jobId = response.jobId;
-      const jobInfo = jobId ? pendingJobs.get(jobId) : null;
-      if (!jobInfo) {
-        console.warn('[Native] Unmatched job response:', response);
-        return;
-      }
-      const { tabId } = jobInfo;
-      if ((masterEnabled || resType === 'classifyJobComplete') && tabId != null && ext.tabs && ext.tabs.sendMessage) {
-        ext.tabs.sendMessage(tabId, {
-          type: resType === 'classifyResultChunk' ? 'CLASSIFY_RESULT_CHUNK' : 'CLASSIFY_JOB_COMPLETE',
-          payload: response
-        }).catch(() => {});
-      }
-      if (resType === 'classifyJobComplete') {
-        pendingJobs.delete(jobId);
-        endClassificationActivity(1);
-      }
       return;
     }
 
@@ -279,7 +241,6 @@ function ensureNativePort() {
       pendingNativeRequests.delete(reqId);
     }
 
-    pendingJobs.clear();
     setExactRemainingItemCount(0);
   });
 
@@ -296,7 +257,6 @@ async function restartNativeHost() {
     reject(new Error('Native host restarting'));
     pendingNativeRequests.delete(reqId);
   }
-  pendingJobs.clear();
   setExactRemainingItemCount(0);
 
   stopNativeKeepalive();
@@ -395,6 +355,31 @@ async function blobToDataUrl(blob) {
   });
 }
 
+const MAX_CONCURRENT_IMAGE_FETCHES = 6;
+let activeImageFetchCount = 0;
+const imageFetchWaitQueue = [];
+
+function runWithImageFetchSlot(fn) {
+  return new Promise((resolve, reject) => {
+    const startTask = () => {
+      activeImageFetchCount += 1;
+      Promise.resolve()
+        .then(fn)
+        .then(resolve, reject)
+        .finally(() => {
+          activeImageFetchCount = Math.max(0, activeImageFetchCount - 1);
+          const next = imageFetchWaitQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activeImageFetchCount < MAX_CONCURRENT_IMAGE_FETCHES) {
+      startTask();
+    } else {
+      imageFetchWaitQueue.push(startTask);
+    }
+  });
+}
+
 /**
  * Fetches an image URL inside the privileged background context (where `<all_urls>`
  * host permissions bypass page CORS restrictions) and downscales/compresses it to
@@ -405,17 +390,22 @@ async function fetchCrossOriginImageAsBase64(imageUrl, maxDim = 768, quality = 1
   if (imageUrl.startsWith('data:')) return imageUrl;
   if (!imageUrl.startsWith('http://') && !imageUrl.startsWith('https://')) return null;
 
-  const clampedQuality = Math.max(0.2, Math.min(1.0, typeof quality === 'number' ? quality : 1.0));
+  return runWithImageFetchSlot(async () => {
+    const clampedQuality = Math.max(0.2, Math.min(1.0, typeof quality === 'number' ? quality : 1.0));
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    const response = await fetch(imageUrl, {
-      signal: controller.signal,
-      credentials: 'omit',
-      headers: { Accept: 'image/*,*/*;q=0.8' }
-    });
-    clearTimeout(timeoutId);
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      let response;
+      try {
+        response = await fetch(imageUrl, {
+          signal: controller.signal,
+          credentials: 'omit',
+          headers: { Accept: 'image/*,*/*;q=0.8' }
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
     if (!response || !response.ok) return null;
     const blob = await response.blob();
@@ -487,11 +477,12 @@ async function fetchCrossOriginImageAsBase64(imageUrl, maxDim = 768, quality = 1
       }
     }
 
-    return await blobToDataUrl(blob);
-  } catch (err) {
-    console.warn('[Background] CORS image fetch fallback failed for:', imageUrl.substring(0, 80), err?.message || err);
-    return null;
-  }
+      return await blobToDataUrl(blob);
+    } catch (err) {
+      console.warn('[Background] CORS image fetch fallback failed for:', imageUrl.substring(0, 80), err?.message || err);
+      return null;
+    }
+  });
 }
 
 // ============================================================================
@@ -613,43 +604,6 @@ async function handleClassifySingleItem(message, sender) {
   return { ok: true, itemId, totalPackets };
 }
 
-function handleClassifyJobChunk(message, sender) {
-  if (!masterEnabled) {
-    return { ok: false, error: 'disabled_by_master_switch', jobId: message?.jobId || null };
-  }
-  const jobId = message.jobId || makeRequestId();
-  const tabId = sender && sender.tab ? sender.tab.id : null;
-  if (tabId != null) {
-    if (!pendingJobs.has(jobId)) {
-      pendingJobs.set(jobId, { tabId, createdAt: Date.now() });
-      beginClassificationActivity(1);
-    }
-  }
-
-  const payload = {
-    items: Array.isArray(message.items) ? message.items : [],
-    model: message.model || {}
-  };
-
-  const ok = sendToNativeFireAndForget({
-    version: 2,
-    type: 'classifyJobChunk',
-    jobId,
-    tabId,
-    chunkIndex: message.chunkIndex || 0,
-    totalChunks: message.totalChunks || 1,
-    timestamp: Date.now(),
-    payload
-  });
-
-  if (!ok && pendingJobs.has(jobId)) {
-    pendingJobs.delete(jobId);
-    endClassificationActivity(1);
-  }
-
-  return { ok, jobId };
-}
-
 async function syncActiveTabContext() {
   if (!ext.tabs || !ext.tabs.query) return;
   try {
@@ -665,6 +619,8 @@ async function syncActiveTabContext() {
     }
   } catch (_) {}
 }
+
+const tabDelayedScanTimers = new Map();
 
 // Listen for tab switching, window focus changes, tab closures, and top-level URL navigations
 if (ext.tabs) {
@@ -690,6 +646,10 @@ if (ext.tabs) {
     ext.tabs.onRemoved.addListener((tabId) => {
       if (bellowsCollectorTabs.delete(tabId)) {
         persistBellowsCollectorTabs();
+      }
+      if (tabDelayedScanTimers.has(tabId)) {
+        clearTimeout(tabDelayedScanTimers.get(tabId));
+        tabDelayedScanTimers.delete(tabId);
       }
       tabLastUrl.delete(tabId);
       sendToNativeFireAndForget({
@@ -721,11 +681,16 @@ if (ext.tabs) {
         }
         if (masterEnabled && ext.tabs && ext.tabs.sendMessage) {
           ext.tabs.sendMessage(tabId, { type: 'TRIGGER_DOM_SCAN' }).catch(() => {});
-          setTimeout(() => {
+          if (tabDelayedScanTimers.has(tabId)) {
+            clearTimeout(tabDelayedScanTimers.get(tabId));
+          }
+          const timerId = setTimeout(() => {
+            tabDelayedScanTimers.delete(tabId);
             if (masterEnabled) {
               ext.tabs.sendMessage(tabId, { type: 'TRIGGER_DOM_SCAN' }).catch(() => {});
             }
           }, 700);
+          tabDelayedScanTimers.set(tabId, timerId);
         }
       }
     });
@@ -764,7 +729,6 @@ function cancelAllNativeWork() {
     jobId: 'ALL',
     timestamp: Date.now()
   });
-  pendingJobs.clear();
   setExactRemainingItemCount(0);
 }
 
@@ -1585,12 +1549,6 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: true, masterEnabled, isLoading: activeClassifyCount > 0, activeCount: activeClassifyCount, isPaused: false });
     });
     return true;
-  }
-
-  if (message && message.type === 'CLASSIFY_JOB_CHUNK') {
-    const result = handleClassifyJobChunk(message, sender);
-    sendResponse(result);
-    return false;
   }
 
   if (message && message.type === 'LIST_MODELS') {

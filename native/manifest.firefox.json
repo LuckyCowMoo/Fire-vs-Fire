@@ -1,7 +1,7 @@
 {
     "name":  "com.aidetector.classifier",
     "description":  "Local AI classifier bridge (Firefox)",
-    "path":  "C:\\Users\\lukea\\Downloads\\Fire-vs-Fire-FVF-clean\\Fire-vs-Fire-FVF-clean\\native\\run_host.bat",
+    "path":  "C:\\Users\\lukea\\.gemini\\antigravity\\scratch\\Fire-vs-Fire\\native\\run_host.bat",
     "type":  "stdio",
     "allowed_extensions":  [
                                "firevsfire@luckycowmoo.github.io",

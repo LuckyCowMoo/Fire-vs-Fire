@@ -90,16 +90,20 @@ class ModelRegistry:
             print(f"[Registry] Classifiers directory not found: {classifiers_dir}", file=sys.stderr)
             return
 
-        # Import all .py files except __init__
+        # Pre-import classifiers package so relative imports inside plugin modules succeed natively
+        try:
+            import classifiers  # noqa: F401
+        except Exception:
+            pass
+
+        # Import all .py files except __init__ and shared helper modules
         for py_file in classifiers_dir.glob('*.py'):
             if py_file.name.startswith('_'):
                 continue
 
-            # Skip the shared interface module; it's not a classifier plugin.
-            # Importing it via our dynamic loader would overwrite
-            # `classifiers.base_classifier` in sys.modules and can break
-            # issubclass() checks due to class identity changes.
-            if py_file.stem == 'base_classifier':
+            # Skip shared interface and helper modules; importing them as classifiers
+            # can break issubclass() checks or waste startup time.
+            if py_file.stem in ('base_classifier', 'mimir_extractor'):
                 continue
 
             module_name = py_file.stem

@@ -76,4 +76,34 @@
     if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
     return String(num);
   }
+
+  // Browsers do not inject content_scripts into chrome-extension:// or moz-extension:// pages.
+  // When feed.html is opened from the extension's induction page, load the extension's
+  // visual effects and content script directly so the sample feed is classified live.
+  if (
+    (window.location.protocol === 'chrome-extension:' || window.location.protocol === 'moz-extension:') &&
+    !window.__fvfContentLoaded
+  ) {
+    window.__fvfContentLoaded = true;
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = '../content/content.css';
+    document.head.appendChild(css);
+
+    const scripts = [
+      '../shared/visualEffects.js',
+      '../shared/ensembles.js',
+      '../shared/textUtils.js',
+      '../content/content.js'
+    ];
+    const loadNext = (idx) => {
+      if (idx >= scripts.length) return;
+      const s = document.createElement('script');
+      s.src = scripts[idx];
+      s.onload = () => loadNext(idx + 1);
+      s.onerror = () => loadNext(idx + 1);
+      document.body.appendChild(s);
+    };
+    loadNext(0);
+  }
 })();

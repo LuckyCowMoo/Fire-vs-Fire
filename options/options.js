@@ -419,6 +419,12 @@ function updateHeaderStatus() {
     if (statusLogoEl && ext.runtime?.getURL) {
       statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
     }
+  } else if (enabledInput && !enabledInput.checked) {
+    runStateEl.classList.add('paused');
+    runStateTextEl.textContent = 'Connected — Paused (Disabled)';
+    if (statusLogoEl && ext.runtime?.getURL) {
+      statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
+    }
   } else if (isPowerPaused) {
     runStateEl.classList.add('paused');
     const reason = (currentPowerStatus && currentPowerStatus.is_plugged_in === false) ? 'On Battery' : 'Low Battery';
@@ -2263,7 +2269,8 @@ if (initialSnapshot) {
 async function load() {
   try {
     const prevUiSignature = JSON.stringify({ ensembleConfigs, availableClassifiers });
-    const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
+    const syncArea = ext.storage && ext.storage.sync;
+    const localArea = ext.storage && ext.storage.local;
     const keys = [
       'enabled',
       'altTextOnly',
@@ -2283,17 +2290,23 @@ async function load() {
       'classifierTimings',
       'ensembleConfigsV2'
     ];
-    let res = storageArea && storageArea.get ? await storageArea.get(keys) : {};
-    if (!res) res = {};
+    const safeGet = async (area) => {
+      if (!area || typeof area.get !== 'function') return {};
+      try {
+        const val = await area.get(keys);
+        return val && typeof val === 'object' ? val : {};
+      } catch {
+        return {};
+      }
+    };
+    const [syncRes, localRes] = await Promise.all([safeGet(syncArea), safeGet(localArea)]);
+    let res = { ...syncRes, ...localRes };
 
     if (!Array.isArray(res.ensembleConfigsV2) || !res.ensembleConfigsV2.length) {
-      if (ext.storage && ext.storage.local && ext.storage.local !== storageArea) {
-        try {
-          const localRes = await ext.storage.local.get(keys);
-          if (Array.isArray(localRes?.ensembleConfigsV2) && localRes.ensembleConfigsV2.length) {
-            res = { ...localRes, ...res, ensembleConfigsV2: localRes.ensembleConfigsV2 };
-          }
-        } catch (_) {}
+      if (Array.isArray(localRes.ensembleConfigsV2) && localRes.ensembleConfigsV2.length) {
+        res.ensembleConfigsV2 = localRes.ensembleConfigsV2;
+      } else if (Array.isArray(syncRes.ensembleConfigsV2) && syncRes.ensembleConfigsV2.length) {
+        res.ensembleConfigsV2 = syncRes.ensembleConfigsV2;
       }
     }
 
@@ -2320,17 +2333,20 @@ async function load() {
 }
 
 async function saveSetting(key, value) {
-  try {
-    const payload = { [key]: value };
-    const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
-    if (storageArea && storageArea.set) {
-      await storageArea.set(payload);
+  const payload = { [key]: value };
+  if (ext.storage && ext.storage.local && ext.storage.local.set) {
+    try {
+      await ext.storage.local.set(payload);
+    } catch (e) {
+      console.error(`Failed to save ${key} to local storage:`, e);
     }
-    if (ext.storage && ext.storage.local && ext.storage.local !== storageArea && ext.storage.local.set) {
-      await ext.storage.local.set(payload).catch(() => {});
+  }
+  if (ext.storage && ext.storage.sync && ext.storage.sync.set) {
+    try {
+      await ext.storage.sync.set(payload);
+    } catch (e) {
+      console.warn(`Failed to save ${key} to sync storage:`, e);
     }
-  } catch (e) {
-    console.error(`Failed to save ${key}:`, e);
   }
 }
 
@@ -2390,6 +2406,14 @@ imageCaptureQualityInput.addEventListener('input', () => {
 
 enabledInput.addEventListener('change', async () => {
   await saveSetting('enabled', enabledInput.checked);
+  writeUiSnapshotCache();
+  updateHeaderStatus();
+  if (!enabledInput.checked) {
+    try {
+      await ext.runtime.sendMessage({ type: 'CANCEL_ALL' });
+    } catch (_) {}
+    setRunState(false, 0);
+  }
 });
 
 altTextOnlyInput.addEventListener('change', async () => {

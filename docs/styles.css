@@ -1365,3 +1365,50 @@ body {
   border: 1px solid rgba(46, 204, 113, 0.35);
   user-select: none;
 }
+
+/* ============================================================================
+   SCREEN 4: FINAL READY PAGE & ETHICAL KO-FI SUPPORT CARD
+   ============================================================================ */
+
+.ready-hero-card {
+  padding: 52px 44px;
+  text-align: center;
+  margin-bottom: 30px;
+}
+
+.ready-check-orb {
+  width: 88px;
+  height: 88px;
+  margin: 0 auto 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 2.3rem;
+  background: radial-gradient(circle at 35% 30%, #ffd438 0%, #ff6218 65%, #b91c1c 100%);
+  box-shadow: 0 0 55px rgba(255, 98, 24, 0.75);
+}
+
+.kofi-support-card {
+  padding: 36px 40px;
+  display: grid;
+  grid-template-columns: 1.25fr 0.75fr;
+  gap: 28px;
+  align-items: center;
+  border-color: rgba(255, 212, 56, 0.35);
+}
+
+@media (max-width: 860px) {
+  .kofi-support-card {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ethical-pledge-box {
+  margin-top: 14px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  background: rgba(24, 163, 74, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  color: #d1fae5;
+  font-size: 0.88rem;
+}

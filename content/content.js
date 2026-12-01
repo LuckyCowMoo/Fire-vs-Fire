@@ -2318,7 +2318,7 @@ async function loadSettings() {
       safeStorageGet(localArea, keys)
     ]);
 
-    let res = { ...localRes, ...syncRes };
+    let res = { ...syncRes, ...localRes };
     if (!Array.isArray(res.ensembleConfigsV2) || !res.ensembleConfigsV2.length) {
       if (Array.isArray(localRes.ensembleConfigsV2) && localRes.ensembleConfigsV2.length) {
         res.ensembleConfigsV2 = localRes.ensembleConfigsV2;
@@ -2524,7 +2524,7 @@ function startDynamicDetection() {
   if (scanIntervalId) clearInterval(scanIntervalId);
   scanIntervalId = setInterval(() => {
     if (scanPaused && !document.hidden) scanPaused = false;
-    if (scanPaused || isBellowsCollectorActive()) return;
+    if (scanPaused || !settings.enabled || isBellowsCollectorActive()) return;
     cleanupStaleEntries();
     if (hasActiveModality('image')) {
       const newImages = scanAllImages();
@@ -2997,6 +2997,7 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
 
     // Immediate single-item classification result from Native Host
     if (message.type === 'CLASSIFY_ITEM_RESULT') {
+      if (!settings.enabled) return false;
       const payload = message.payload;
       if (payload && payload.pageId && payload.pageId !== currentPageId) {
         return false;
@@ -3006,6 +3007,7 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
     }
 
     if (message.type === 'CLASSIFY_RESULT_CHUNK') {
+      if (!settings.enabled) return false;
       const payload = message.payload;
       if (payload && payload.jobId && activeJobIds.size > 0 && !activeJobIds.has(payload.jobId)) {
         return false;
@@ -3754,6 +3756,13 @@ async function reloadSettingsAndRescan() {
   if (generation !== rescanGeneration) return;
   resetObservers();
   resetState();
+  if (!settings.enabled) {
+    try {
+      document.querySelectorAll('.ai-detected').forEach((el) => VE.clearImageStyles(el));
+      document.querySelectorAll('.ai-detected-text').forEach((el) => VE.clearTextStyles(el));
+    } catch (_) {}
+    return;
+  }
   startDynamicDetection();
   performInitialExtraction();
 }

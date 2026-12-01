@@ -173,7 +173,7 @@ function ensureNativePort() {
       }
 
       const targetTabId = response.tabId;
-      if (targetTabId != null && ext.tabs && ext.tabs.sendMessage) {
+      if (masterEnabled && targetTabId != null && ext.tabs && ext.tabs.sendMessage) {
         ext.tabs.sendMessage(targetTabId, {
           type: 'CLASSIFY_ITEM_RESULT',
           payload: response
@@ -223,7 +223,7 @@ function ensureNativePort() {
         return;
       }
       const { tabId } = jobInfo;
-      if (tabId != null && ext.tabs && ext.tabs.sendMessage) {
+      if ((masterEnabled || resType === 'classifyJobComplete') && tabId != null && ext.tabs && ext.tabs.sendMessage) {
         ext.tabs.sendMessage(tabId, {
           type: resType === 'classifyResultChunk' ? 'CLASSIFY_RESULT_CHUNK' : 'CLASSIFY_JOB_COMPLETE',
           payload: response
@@ -536,6 +536,10 @@ async function handleClassifySingleItem(message, sender) {
     return { ok: false, error: 'Missing itemId' };
   }
 
+  if (!masterEnabled) {
+    return { ok: false, error: 'disabled_by_master_switch' };
+  }
+
   if (await isPowerPolicyPaused()) {
     return { ok: false, error: 'paused_by_power_policy' };
   }
@@ -610,6 +614,9 @@ async function handleClassifySingleItem(message, sender) {
 }
 
 function handleClassifyJobChunk(message, sender) {
+  if (!masterEnabled) {
+    return { ok: false, error: 'disabled_by_master_switch', jobId: message?.jobId || null };
+  }
   const jobId = message.jobId || makeRequestId();
   const tabId = sender && sender.tab ? sender.tab.id : null;
   if (tabId != null) {
@@ -665,7 +672,7 @@ if (ext.tabs) {
     ext.tabs.onActivated.addListener((activeInfo) => {
       if (!activeInfo || activeInfo.tabId == null) return;
       notifyActiveTabContextIfChanged(activeInfo.tabId, activeInfo.windowId, true);
-      if (ext.tabs && ext.tabs.sendMessage) {
+      if (masterEnabled && ext.tabs && ext.tabs.sendMessage) {
         ext.tabs.sendMessage(activeInfo.tabId, { type: 'TRIGGER_DOM_SCAN' }).catch(() => {});
       }
     });
@@ -712,10 +719,12 @@ if (ext.tabs) {
         if (tab && tab.active) {
           syncActiveTabContext();
         }
-        if (ext.tabs && ext.tabs.sendMessage) {
+        if (masterEnabled && ext.tabs && ext.tabs.sendMessage) {
           ext.tabs.sendMessage(tabId, { type: 'TRIGGER_DOM_SCAN' }).catch(() => {});
           setTimeout(() => {
-            ext.tabs.sendMessage(tabId, { type: 'TRIGGER_DOM_SCAN' }).catch(() => {});
+            if (masterEnabled) {
+              ext.tabs.sendMessage(tabId, { type: 'TRIGGER_DOM_SCAN' }).catch(() => {});
+            }
           }, 700);
         }
       }
@@ -746,6 +755,33 @@ if (ext.windows) {
   }
 }
 
+let masterEnabled = true;
+
+function cancelAllNativeWork() {
+  sendToNativeFireAndForget({
+    version: 2,
+    type: 'cancelJob',
+    jobId: 'ALL',
+    timestamp: Date.now()
+  });
+  pendingJobs.clear();
+  setExactRemainingItemCount(0);
+}
+
+Promise.all([
+  ext.storage?.sync?.get ? ext.storage.sync.get(['enabled']).catch(() => ({})) : Promise.resolve({}),
+  ext.storage?.local?.get ? ext.storage.local.get(['enabled']).catch(() => ({})) : Promise.resolve({})
+]).then(([syncRes, localRes]) => {
+  if (localRes && typeof localRes.enabled === 'boolean') {
+    masterEnabled = localRes.enabled;
+  } else if (syncRes && typeof syncRes.enabled === 'boolean') {
+    masterEnabled = syncRes.enabled;
+  }
+  if (!masterEnabled) {
+    cancelAllNativeWork();
+  }
+}).catch(() => {});
+
 let powerSettings = {
   pauseOnBattery: false,
   pauseBelowThreshold: false,
@@ -761,6 +797,12 @@ ext.storage.local.get(['pauseOnBattery', 'pauseBelowThreshold', 'batteryThreshol
 }).catch(() => {});
 
 ext.storage.onChanged.addListener((changes, area) => {
+  if (changes.enabled) {
+    masterEnabled = Boolean(changes.enabled.newValue);
+    if (!masterEnabled) {
+      cancelAllNativeWork();
+    }
+  }
   if (changes.enableManualBlurContextMenu) {
     syncBlurContextMenu().catch(() => {});
   }
@@ -1533,13 +1575,14 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
                        (powerSettings.pauseBelowThreshold && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold);
       sendResponse({
         ok: true,
+        masterEnabled,
         isLoading: activeClassifyCount > 0,
         activeCount: activeClassifyCount,
         isPaused,
         power
       });
     }).catch(() => {
-      sendResponse({ ok: true, isLoading: activeClassifyCount > 0, activeCount: activeClassifyCount, isPaused: false });
+      sendResponse({ ok: true, masterEnabled, isLoading: activeClassifyCount > 0, activeCount: activeClassifyCount, isPaused: false });
     });
     return true;
   }
@@ -1815,14 +1858,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'CANCEL_ALL') {
-    sendToNativeFireAndForget({
-      version: 2,
-      type: 'cancelJob',
-      jobId: 'ALL',
-      timestamp: Date.now()
-    });
-    pendingJobs.clear();
-    setExactRemainingItemCount(0);
+    cancelAllNativeWork();
     sendResponse({ ok: true });
     return false;
   }

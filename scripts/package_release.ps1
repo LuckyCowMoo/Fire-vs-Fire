@@ -9,6 +9,34 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path "$PSScriptRoot\..").Path
 $distDir = Join-Path $repoRoot "dist"
 
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function New-PosixZip {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$DestinationZip
+    )
+    if (Test-Path $DestinationZip) {
+        Remove-Item -Force $DestinationZip
+    }
+    $resolvedSource = (Resolve-Path $SourceDir).Path.TrimEnd('\', '/')
+    $zip = [System.IO.Compression.ZipFile]::Open($DestinationZip, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        Get-ChildItem -Path $resolvedSource -Recurse -File | ForEach-Object {
+            $relPath = $_.FullName.Substring($resolvedSource.Length + 1).Replace('\', '/')
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip,
+                $_.FullName,
+                $relPath,
+                [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
 if (Test-Path $distDir) {
     Remove-Item -Recurse -Force $distDir
 }
@@ -72,7 +100,7 @@ if (Test-Path $docsSrc) {
 
 $extZip = Join-Path $distDir "FireVsFire-BrowserExtension.zip"
 $extZipVersioned = Join-Path $distDir "FireVsFire-BrowserExtension-v$Version.zip"
-Compress-Archive -Path "$extTemp\*" -DestinationPath $extZip -Force
+New-PosixZip -SourceDir $extTemp -DestinationZip $extZip
 Copy-Item -Path $extZip -Destination $extZipVersioned -Force
 Remove-Item -Recurse -Force $extTemp
 Write-Host "  -> Created: $extZip" -ForegroundColor Green
@@ -127,7 +155,7 @@ Get-ChildItem -Path $nativeDst -Filter "manifest.*.json" -File | ForEach-Object 
 
 $serverZip = Join-Path $distDir "FireVsFire-NativeHost.zip"
 $serverZipVersioned = Join-Path $distDir "FireVsFire-NativeHost-v$Version.zip"
-Compress-Archive -Path "$serverTemp\*" -DestinationPath $serverZip -Force
+New-PosixZip -SourceDir $serverTemp -DestinationZip $serverZip
 Copy-Item -Path $serverZip -Destination $serverZipVersioned -Force
 Remove-Item -Recurse -Force $serverTemp
 Write-Host "  -> Created: $serverZip" -ForegroundColor Green

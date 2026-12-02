@@ -22,7 +22,7 @@ except Exception:  # pragma: no cover
 class FvfHeimdall04BClassifier(HeimdallBaseClassifier):
     """FvF Heimdall 04 B (ConvNeXt-V2 Base + 24-Ch FFT ForensicNeXt + Intrinsic Structural Grouping + AFPL)."""
 
-    MODEL_NAME: str = "FvF Heimdall 04 B"
+    MODEL_NAME: str = "FvF Heimdall 4.1"
     SUGGESTED_THRESHOLD: Optional[float] = 0.75
     DEFAULT_BACKBONE: str = "convnextv2_base"
     USE_FORENSICNEXT: bool = True

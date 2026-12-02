@@ -36,28 +36,6 @@
         }
       },
       {
-        id: 'auto_image_fvf_heimdall04',
-        name: 'AI generated',
-        modality: 'image',
-        enabled: false,
-        threshold: settings.imageAiThreshold ?? 0.75,
-        classifiers: ['fvf_heimdall04'],
-        weights: null,
-        styles: {
-          image: {
-            applyBlur: true,
-            blurAmount: settings.blurAmount ?? 3,
-            applyBorder: false,
-            borderMultiplier: settings.borderMultiplier ?? 1,
-            borderColor: '#FF1744',
-            applyBadge: true,
-            blurMode: 'hover',
-            borderMode: 'off',
-            badgeMode: 'always'
-          }
-        }
-      },
-      {
         id: 'ai_images_03',
         name: 'AI generated',
         modality: 'image',

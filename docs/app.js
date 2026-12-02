@@ -47,13 +47,13 @@ const FALLBACK_CATALOG = {
   models: [
     {
       id: 'fvf_heimdall02',
-      name: 'FvF Heimdall V2',
+      name: 'FvF Heimdall 2',
       version: '2.1.0',
       modality: 'image',
       status: 'available',
-      recommended: true,
+      recommended: false,
       is_ai_detector: true,
-      category_name: 'FvF Heimdall V2',
+      category_name: 'FvF Heimdall 2',
       label: 'AI generated',
       default_threshold: 0.75,
       default_color: '#FF4D1C',
@@ -64,13 +64,13 @@ const FALLBACK_CATALOG = {
     },
     {
       id: 'fvf_heimdall03',
-      name: 'FvF Heimdall 03',
+      name: 'FvF Heimdall 3',
       version: '3.0.0-preview',
       modality: 'image',
       status: 'available',
       recommended: false,
       is_ai_detector: true,
-      category_name: 'FvF Heimdall 03',
+      category_name: 'FvF Heimdall 3',
       label: 'AI generated',
       default_threshold: 0.75,
       default_color: '#FF2E00',
@@ -80,38 +80,21 @@ const FALLBACK_CATALOG = {
       description: 'Next-gen 24-channel FFT & ForensicNeXt AI image classifier with ConvNeXt-V2 Base.'
     },
     {
-      id: 'fvf_heimdall04',
-      name: 'FvF Heimdall 04',
-      version: '4.0.0-preview',
-      modality: 'image',
-      status: 'available',
-      recommended: true,
-      is_ai_detector: true,
-      category_name: 'FvF Heimdall 04',
-      label: 'AI generated',
-      default_threshold: 0.75,
-      default_color: '#FF1744',
-      download_size: '198 MB',
-      ram_size: '1.5 GB VRAM / RAM',
-      tagline: '24-Ch FFT + ForensicNeXt + Intrinsic Grouping',
-      description: 'Our latest flagship AI image detector with ConvNeXt-V2 Base, 24-ch FFT, and Intrinsic Structural Grouping.'
-    },
-    {
       id: 'fvf_heimdall04_b',
-      name: 'FvF Heimdall 04 B',
-      version: '4.1.0-preview',
+      name: 'FvF Heimdall 4.1',
+      version: '4.1.0',
       modality: 'image',
       status: 'available',
       recommended: true,
       is_ai_detector: true,
-      category_name: 'FvF Heimdall 04 B',
+      category_name: 'FvF Heimdall 4.1',
       label: 'AI generated',
       default_threshold: 0.75,
       default_color: '#FF0055',
       download_size: '198 MB',
       ram_size: '1.5 GB VRAM / RAM',
       tagline: 'Calibrated Anti-False-Positive AI Detector',
-      description: 'FvF Heimdall 04 B features calibrated Asymmetric False Positive Loss (AFPL), cutting false alarms on real-world photos, art, and screenshots.'
+      description: 'FvF Heimdall 4.1 (v4.1.0, Epoch 13) trained with Wild-Web CDN distortion invariance and community misclassification reports.'
     },
     {
       id: 'res_net50_spider',
@@ -131,13 +114,13 @@ const FALLBACK_CATALOG = {
     },
     {
       id: 'fvf_mimir_03_b',
-      name: 'FvF Mímir 03 B',
+      name: 'FvF Mímir 3',
       version: '3.0.0',
       modality: 'text',
       status: 'available',
       recommended: true,
       is_ai_detector: true,
-      category_name: 'FvF Mímir 03 B',
+      category_name: 'FvF Mímir 3',
       label: 'AI text',
       default_threshold: 0.5,
       default_color: '#FF6218',
@@ -148,13 +131,13 @@ const FALLBACK_CATALOG = {
     },
     {
       id: 'fvf_mimir_02',
-      name: 'Mimir 02 B',
+      name: 'FvF Mímir 2',
       version: '2.2.0',
       modality: 'text',
       status: 'available',
       recommended: false,
       is_ai_detector: true,
-      category_name: 'Mimir 02 B',
+      category_name: 'FvF Mímir 2',
       label: 'AI text',
       default_threshold: 0.75,
       default_color: '#FF6218',
@@ -165,14 +148,14 @@ const FALLBACK_CATALOG = {
     },
     {
       id: 'fvf_huginn_01',
-      name: 'Huginn V1',
+      name: 'FvF Huginn 1',
       version: '1.0.0-preview',
       modality: 'video',
       status: 'coming_soon',
       recommended: true,
       is_ai_detector: true,
       special_badge: 'Coming Soon',
-      category_name: 'Huginn V1',
+      category_name: 'FvF Huginn 1',
       label: 'AI video',
       default_threshold: 0.75,
       default_color: '#FF4D1C',
@@ -183,14 +166,14 @@ const FALLBACK_CATALOG = {
     },
     {
       id: 'fvf_bragi_01',
-      name: 'Bragi V1',
+      name: 'FvF Bragi 1',
       version: '1.0.0-preview',
       modality: 'audio',
       status: 'coming_soon',
       recommended: true,
       is_ai_detector: true,
       special_badge: 'Coming Soon',
-      category_name: 'Bragi V1',
+      category_name: 'FvF Bragi 1',
       label: 'AI audio',
       default_threshold: 0.75,
       default_color: '#FF4D1C',
@@ -573,11 +556,12 @@ const QUADRANT_META = [
 
 function parseModelRank(model) {
   const str = (model.name || model.id || '').toLowerCase();
-  const m = str.match(/(?:heimdall|mimir|mímir)[\s_v-]*0*(\d+)(?:[\s_-]*([a-z])(?:\b|$))?/i);
+  const m = str.match(/(?:heimdall|mimir|mímir|huginn|bragi)[\s_v-]*0*(\d+)(?:\.(\d+))?(?:[\s_-]*([a-z])(?:\b|$))?/i);
   if (!m) return -1;
   const major = parseInt(m[1], 10) || 0;
-  const suffix = m[2] ? (m[2].charCodeAt(0) - 96) : 0;
-  return major * 100 + suffix;
+  const minor = m[2] ? (parseInt(m[2], 10) || 0) : 0;
+  const suffix = m[3] ? (m[3].charCodeAt(0) - 96) : 0;
+  return major * 10000 + minor * 100 + suffix;
 }
 
 function splitModalityShelves(models, modality) {

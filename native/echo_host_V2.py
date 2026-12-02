@@ -1032,7 +1032,10 @@ def _normalize_ensembles(model_config: Dict[str, Any], modality: str) -> List[Di
         }]
 
     if modality == 'image':
-        default_clfs = ['fvf_heimdall04']
+        reg = get_registry()
+        c04b = reg.get_classifier('fvf_heimdall04_b', lazy_load=True)
+        has_04b = c04b is not None and callable(getattr(c04b, '_find_checkpoint', None)) and c04b._find_checkpoint() is not None
+        default_clfs = ['fvf_heimdall04_b'] if has_04b else ['fvf_heimdall04']
     else:
         reg = get_registry()
         c03 = reg.get_classifier('fvf_mimir_03_b', lazy_load=True)
@@ -1476,7 +1479,7 @@ def _parse_model_family_and_rank(model: Dict[str, Any]) -> Tuple[Optional[str], 
         return None, -1
     raw_name = str(model.get("name") or model.get("id") or "")
     m = re.search(
-        r"(heimdall|mimir|mímir|huginn|bragi)[\s_v-]*0*(\d+)(?:[\s_-]*([a-z])(?:\b|$))?",
+        r"(heimdall|mimir|mímir|huginn|bragi)[\s_v-]*0*(\d+)(?:\.(\d+))?(?:[\s_-]*([a-z])(?:\b|$))?",
         raw_name,
         re.IGNORECASE,
     )
@@ -1486,8 +1489,9 @@ def _parse_model_family_and_rank(model: Dict[str, Any]) -> Tuple[Optional[str], 
     if family == "mímir":
         family = "mimir"
     major = int(m.group(2))
-    suffix = (ord(m.group(3).lower()) - 96) if m.group(3) else 0
-    return family, major * 100 + suffix
+    minor = int(m.group(3)) if m.group(3) else 0
+    suffix = (ord(m.group(4).lower()) - 96) if m.group(4) else 0
+    return family, major * 10000 + minor * 100 + suffix
 
 
 def _is_allowed_official_url(url: str) -> bool:

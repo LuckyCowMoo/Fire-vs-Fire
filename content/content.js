@@ -4009,7 +4009,6 @@ async function openCommunityReportModal(srcUrl) {
   const imgEl = findReportTargetImageElement(srcUrl);
   const resolvedSrc = srcUrl || (imgEl && (imgEl.currentSrc || imgEl.src)) || '';
   const summary = extractImageClassificationSummary(imgEl, resolvedSrc);
-  const pageDomain = getRegistrableDomain(typeof window !== 'undefined' && window.location ? window.location.hostname : '') || 'unknown';
 
   const backdrop = document.createElement('div');
   backdrop.id = 'fvf-community-report-backdrop';
@@ -4337,10 +4336,7 @@ async function openCommunityReportModal(srcUrl) {
           height: prep.height,
           reportedLabel,
           modelId: summary.modelId,
-          modelName: summary.modelName,
-          modelScore: summary.modelScore,
-          domain: pageDomain,
-          note: ''
+          modelScore: summary.modelScore
         }
       });
       if (activeProgressTimer) {

@@ -2158,14 +2158,10 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
     reported_label: reportedLabel,
     verdict,
     model_id: String(reportInput?.modelId || 'unknown'),
-    model_name: String(reportInput?.modelName || 'FvF Heimdall'),
     model_score: typeof reportInput?.modelScore === 'number' ? Number(reportInput.modelScore.toFixed(4)) : null,
-    domain: String(reportInput?.domain || ''),
-    note: String(reportInput?.note || '').trim().slice(0, 140),
     width: Number(reportInput?.width || 0),
     height: Number(reportInput?.height || 0),
-    byte_length: imgBytes.byteLength,
-    timestamp_utc: new Date().toISOString()
+    byte_length: imgBytes.byteLength
   };
 
   const jsonStr = JSON.stringify(reportObj, null, 2);
@@ -2272,7 +2268,7 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
     key: 'header',
     value: {
       summary: `Community report (${verdict}) by @${username} [${shortId}]`,
-      description: `Verdict: ${verdict} | Model: ${reportObj.model_name} (${reportObj.model_score ?? 'n/a'}) | Domain: ${reportObj.domain || 'n/a'}${reportObj.note ? ` | Note: ${reportObj.note}` : ''}`
+      description: `Verdict: ${verdict} | Model ID: ${reportObj.model_id} (${reportObj.model_score ?? 'n/a'})`
     }
   });
   const jsonOpLine = JSON.stringify({

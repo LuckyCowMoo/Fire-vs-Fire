@@ -289,12 +289,8 @@ foreach ($cid in (@($resolvedChromeId, 'edenejcphnkefnicbnfgeidiihhbiiaa', 'cmdm
   }
 }
 $allowedChromeOrigins = [System.Collections.Generic.List[string]]::new()
-$allowedEdgeOrigins = [System.Collections.Generic.List[string]]::new()
 foreach ($cid in $chromeIds) {
   $allowedChromeOrigins.Add("chrome-extension://$cid/")
-  $allowedChromeOrigins.Add("extension://$cid/")
-  $allowedEdgeOrigins.Add("extension://$cid/")
-  $allowedEdgeOrigins.Add("chrome-extension://$cid/")
 }
 
 if (Test-Path $chromeManifestPath) {
@@ -317,7 +313,7 @@ $edgeManifest = [PSCustomObject]@{
   description = 'Local AI classifier bridge (Microsoft Edge)'
   path = $effectiveHostPath
   type = 'stdio'
-  allowed_origins = $allowedEdgeOrigins.ToArray()
+  allowed_origins = $allowedChromeOrigins.ToArray()
 }
 $edgeJson = $edgeManifest | ConvertTo-Json -Depth 5
 [System.IO.File]::WriteAllText($edgeManifestPath, $edgeJson, $utf8NoBom)

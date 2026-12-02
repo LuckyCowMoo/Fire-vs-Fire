@@ -1112,7 +1112,8 @@ _MACHINE_LOCAL_HOST_PATHS = frozenset({
     "native/register-firefox-host.reg",
 })
 _HASH_CACHE_SIZE_THRESHOLD = 2 * 1024 * 1024
-_CATALOG_REMOTE_CACHE_TTL = 600.0
+_CATALOG_REMOTE_CACHE_TTL = 120.0
+_CATALOG_FORCE_MIN_INTERVAL = 10.0
 _RELEASE_CACHE_TTL = 600.0
 
 
@@ -1533,12 +1534,10 @@ def _load_local_catalog_raw() -> Optional[Dict[str, Any]]:
 def _fetch_remote_catalog(force: bool = False, timeout: float = 2.5) -> Tuple[Optional[Dict[str, Any]], bool]:
     global _catalog_remote_cache, _catalog_remote_cache_time
     now = time.time()
-    if (
-        not force
-        and _catalog_remote_cache is not None
-        and (now - _catalog_remote_cache_time) < _CATALOG_REMOTE_CACHE_TTL
-    ):
-        return copy.deepcopy(_catalog_remote_cache), True
+    if _catalog_remote_cache is not None:
+        age = now - _catalog_remote_cache_time
+        if (not force and age < _CATALOG_REMOTE_CACHE_TTL) or (force and age < _CATALOG_FORCE_MIN_INTERVAL):
+            return copy.deepcopy(_catalog_remote_cache), True
 
     try:
         req = Request(
@@ -1617,44 +1616,16 @@ def _merge_remote_into_catalog(
 ) -> Dict[str, Any]:
     if local_catalog is None and remote_catalog is None:
         return {"catalog_version": 2, "repository": "LuckyCowMoo/Fire-vs-Fire", "models": []}
-    if local_catalog is None:
-        return copy.deepcopy(remote_catalog)  # type: ignore[arg-type]
-    if remote_catalog is None:
+    if remote_catalog is not None and isinstance(remote_catalog.get("models"), list) and len(remote_catalog["models"]) > 0:
+        return copy.deepcopy(remote_catalog)
+    if local_catalog is not None:
         return copy.deepcopy(local_catalog)
-
-    merged = copy.deepcopy(local_catalog)
-    for key in ("catalog_version", "repository", "branch", "author", "updated_at", "host_version", "release_notes", "host_files"):
-        if key in remote_catalog:
-            merged[key] = copy.deepcopy(remote_catalog[key])
-
-    remote_by_id = {
-        m.get("id"): m for m in remote_catalog.get("models", []) if isinstance(m, dict) and m.get("id")
-    }
-    updated_models: List[Dict[str, Any]] = []
-    seen_ids: Set[str] = set()
-    for m in merged.get("models", []):
-        if not isinstance(m, dict) or not m.get("id"):
-            continue
-        mid = m["id"]
-        seen_ids.add(mid)
-        updated_models.append(copy.deepcopy(remote_by_id[mid]) if mid in remote_by_id else m)
-
-    for rm in remote_catalog.get("models", []):
-        if isinstance(rm, dict) and rm.get("id") and rm["id"] not in seen_ids:
-            updated_models.append(copy.deepcopy(rm))
-            seen_ids.add(rm["id"])
-
-    merged["models"] = updated_models
-    return merged
+    return copy.deepcopy(remote_catalog)  # type: ignore[arg-type]
 
 
 def _load_official_catalog(force_remote: bool = False) -> Dict[str, Any]:
     catalog = _load_local_catalog_raw()
-    remote_catalog: Optional[Dict[str, Any]] = None
-    if force_remote or catalog is None:
-        remote_catalog, _ = _fetch_remote_catalog(force=force_remote, timeout=3.0)
-    elif _catalog_remote_cache is not None:
-        remote_catalog = copy.deepcopy(_catalog_remote_cache)
+    remote_catalog, _ = _fetch_remote_catalog(force=force_remote, timeout=2.5)
 
     merged = _merge_remote_into_catalog(catalog, remote_catalog)
     return _sync_catalog_with_local_folder(merged)
@@ -1802,8 +1773,8 @@ def _resolve_release_asset_for_file(f_entry: Dict[str, Any], release: Optional[D
     return assets.get(asset_name), asset_name
 
 
-def get_official_catalog_response(request_id: Optional[str] = None) -> Dict[str, Any]:
-    catalog = _load_official_catalog()
+def get_official_catalog_response(request_id: Optional[str] = None, force_remote: bool = False) -> Dict[str, Any]:
+    catalog = _load_official_catalog(force_remote=force_remote)
     try:
         status = _compute_update_status(force_remote=False, timeout=2.5)
         release_outdated_ids = {
@@ -2323,7 +2294,7 @@ def _compare_classifiers_with_release(
             })
             flagged_installed_ids.add(mid)
 
-    # Case B: Newer generation exists in an installed model family (e.g. Heimdall 03/04 -> Heimdall 04 B)
+    # Case B: Newer generation exists in an installed model family (e.g. Heimdall 3 -> Heimdall 4.1)
     family_groups: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
     for m in available_models:
         fam, rank = _parse_model_family_and_rank(m)
@@ -2752,7 +2723,10 @@ def main() -> None:
                 continue
 
             elif mtype == 'getOfficialCatalog':
-                send_message(get_official_catalog_response(msg.get('requestId')))
+                send_message(get_official_catalog_response(
+                    msg.get('requestId'),
+                    force_remote=bool(msg.get('force', False)),
+                ))
                 continue
 
             elif mtype == 'getPowerStatus':

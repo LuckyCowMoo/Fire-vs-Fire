@@ -1337,7 +1337,7 @@ function init() {
   // Auto-scan local classifiers every 6 seconds on Screen 2
   setInterval(() => {
     if (currentScreen === 2 && !document.hidden) {
-      loadOfficialModelsCatalog(true).catch(() => {});
+      loadOfficialModelsCatalog(false).catch(() => {});
     }
   }, 6000);
 

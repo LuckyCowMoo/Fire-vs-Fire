@@ -4,6 +4,8 @@
     "path":  "C:\\Users\\lukea\\.gemini\\antigravity\\scratch\\Fire-vs-Fire\\native\\run_host.bat",
     "type":  "stdio",
     "allowed_origins":  [
+                            "extension://edenejcphnkefnicbnfgeidiihhbiiaa/",
+                            "chrome-extension://edenejcphnkefnicbnfgeidiihhbiiaa/",
                             "extension://cmdmojmleokgadmlmanljfnodkklfjdh/",
                             "chrome-extension://cmdmojmleokgadmlmanljfnodkklfjdh/"
                         ]

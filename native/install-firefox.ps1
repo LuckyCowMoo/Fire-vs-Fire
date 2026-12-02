@@ -73,7 +73,7 @@ function Resolve-ChromeExtensionId {
     }
     catch {}
   }
-  return 'cmdmojmleokgadmlmanljfnodkklfjdh'
+  return 'edenejcphnkefnicbnfgeidiihhbiiaa'
 }
 
 function Ensure-Venv {
@@ -223,15 +223,26 @@ reg add $regKeyFirefox /ve /d "$manifestPath" /f | Out-Null
 $chromeManifestPath = Join-Path $scriptRoot 'manifest.chrome.json'
 $edgeManifestPath = Join-Path $scriptRoot 'manifest.edge.json'
 $resolvedChromeId = Resolve-ChromeExtensionId -ManifestPath $extensionManifestPath -ExplicitChromeId $ChromeExtensionId
+$chromeIds = [System.Collections.Generic.List[string]]::new()
+foreach ($cid in @($resolvedChromeId, 'edenejcphnkefnicbnfgeidiihhbiiaa', 'cmdmojmleokgadmlmanljfnodkklfjdh')) {
+  if ($cid -and -not $chromeIds.Contains($cid)) {
+    $chromeIds.Add($cid)
+  }
+}
+$allowedChromeOrigins = [System.Collections.Generic.List[string]]::new()
+$allowedEdgeOrigins = [System.Collections.Generic.List[string]]::new()
+foreach ($cid in $chromeIds) {
+  $allowedChromeOrigins.Add("chrome-extension://$cid/")
+  $allowedChromeOrigins.Add("extension://$cid/")
+  $allowedEdgeOrigins.Add("extension://$cid/")
+  $allowedEdgeOrigins.Add("chrome-extension://$cid/")
+}
 
 if (Test-Path $chromeManifestPath) {
   $chromeManifest = Get-Content -Raw -Path $chromeManifestPath | ConvertFrom-Json
   $chromeManifest.name = $HostName
   $chromeManifest.path = $runHostPath
-  $chromeManifest.allowed_origins = @(
-    "chrome-extension://$resolvedChromeId/",
-    "extension://$resolvedChromeId/"
-  )
+  $chromeManifest.allowed_origins = $allowedChromeOrigins.ToArray()
   if ($chromeManifest.PSObject.Properties.Name -contains 'arguments') {
     $chromeManifest.PSObject.Properties.Remove('arguments')
   }
@@ -247,10 +258,7 @@ $edgeManifest = [PSCustomObject]@{
   description = 'Local AI classifier bridge (Microsoft Edge)'
   path = $runHostPath
   type = 'stdio'
-  allowed_origins = @(
-    "extension://$resolvedChromeId/",
-    "chrome-extension://$resolvedChromeId/"
-  )
+  allowed_origins = $allowedEdgeOrigins.ToArray()
 }
 $edgeJson = $edgeManifest | ConvertTo-Json -Depth 5
 [System.IO.File]::WriteAllText($edgeManifestPath, $edgeJson, $utf8NoBom)

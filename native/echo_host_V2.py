@@ -30,6 +30,7 @@ import zipfile
 from pathlib import Path
 from collections import OrderedDict
 from io import BytesIO
+import urllib.parse
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from typing import List, Dict, Any, Optional, Tuple, Set
@@ -1959,11 +1960,11 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
             if success:
                 break
             for ctx_idx, ctx in enumerate(ssl_contexts):
+                file_bytes_so_far = 0
                 try:
                     log(f"[Downloader] Fetching {model_id} file {rel_path} from {candidate_url} (ssl_attempt={ctx_idx+1})")
                     req = Request(candidate_url, headers=browser_headers)
                     with urlopen(req, context=ctx, timeout=300) as response:
-                        file_bytes_so_far = 0
                         last_emit = time.time()
                         with open(tmp_path, "wb") as out_f:
                             while True:
@@ -2639,7 +2640,7 @@ def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
                                 charging = (status_file.read_text(encoding='utf-8').strip().lower() == 'charging')
                             source = 'linux_sysfs'
     except Exception as e:
-        safe_log(f"Error querying power status: {e}")
+        log(f"Error querying power status: {e}")
 
     resp: Dict[str, Any] = {
         'ok': True,
@@ -2759,20 +2760,38 @@ def main() -> None:
                 model_id = msg.get('modelId')
                 force_dl = bool(msg.get('forceDownload', False))
                 req_id = msg.get('requestId')
+                def _run_download(mid=model_id, rid=req_id, fdl=force_dl):
+                    try:
+                        send_message(download_official_model(mid, rid, fdl))
+                    except Exception as exc:
+                        log(f"[Downloader] Unhandled error for {mid}: {type(exc).__name__}: {exc}")
+                        err_resp = {"ok": False, "modelId": mid, "error": f"{type(exc).__name__}: {exc}"}
+                        if rid:
+                            err_resp["requestId"] = rid
+                        try:
+                            send_message(err_resp)
+                        except Exception:
+                            pass
                 # Run download in a separate thread so we don't block the I/O loop
-                threading.Thread(
-                    target=lambda: send_message(download_official_model(model_id, req_id, force_dl)),
-                    daemon=True,
-                ).start()
+                threading.Thread(target=_run_download, daemon=True).start()
                 continue
 
             elif mtype == 'uninstallOfficialModel':
                 model_id = msg.get('modelId')
                 req_id = msg.get('requestId')
-                threading.Thread(
-                    target=lambda: send_message(uninstall_official_model(model_id, req_id)),
-                    daemon=True,
-                ).start()
+                def _run_uninstall(mid=model_id, rid=req_id):
+                    try:
+                        send_message(uninstall_official_model(mid, rid))
+                    except Exception as exc:
+                        log(f"[Uninstaller] Unhandled error for {mid}: {type(exc).__name__}: {exc}")
+                        err_resp = {"ok": False, "modelId": mid, "error": f"{type(exc).__name__}: {exc}"}
+                        if rid:
+                            err_resp["requestId"] = rid
+                        try:
+                            send_message(err_resp)
+                        except Exception:
+                            pass
+                threading.Thread(target=_run_uninstall, daemon=True).start()
                 continue
 
             # ------------------------------------------------------------------

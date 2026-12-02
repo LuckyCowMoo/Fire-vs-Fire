@@ -2927,11 +2927,24 @@ function initNavButtonsAndHostUpdater() {
   const detailEl = document.getElementById('host-detail-text');
   const checkUpdateBtn = document.getElementById('check-host-update-btn');
   const updateStatusEl = document.getElementById('host-update-status');
+  const extVersionEl = document.getElementById('advanced-ext-version');
+  const hostVersionEl = document.getElementById('advanced-host-version');
+
+  if (extVersionEl) {
+    try {
+      const mf = ext && ext.runtime && typeof ext.runtime.getManifest === 'function' ? ext.runtime.getManifest() : null;
+      extVersionEl.textContent = mf && mf.version ? `v${mf.version}` : 'Unknown';
+    } catch (_) {
+      extVersionEl.textContent = 'Unknown';
+    }
+  }
 
   async function refreshHostStatus() {
+    let hostVer = '';
     try {
       const resp = await ext.runtime.sendMessage({ type: 'CHECK_NATIVE_HOST' });
       isHostConnected = Boolean(resp && resp.connected);
+      hostVer = resp && resp.hostResponse && resp.hostResponse.version ? String(resp.hostResponse.version) : '';
       if (badgeEl) {
         if (isHostConnected) {
           badgeEl.className = 'host-status-badge connected';
@@ -2949,6 +2962,9 @@ function initNavButtonsAndHostUpdater() {
         badgeEl.className = 'host-status-badge disconnected';
         badgeEl.textContent = '○ Disconnected';
       }
+    }
+    if (hostVersionEl) {
+      hostVersionEl.textContent = isHostConnected ? (hostVer ? `v${hostVer}` : 'Connected') : 'Not connected';
     }
     updateHeaderStatus();
     try {

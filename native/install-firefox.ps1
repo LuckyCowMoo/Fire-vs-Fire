@@ -235,6 +235,18 @@ try {
   Write-Host "Hardware acceleration auto-detection skipped: $_" -ForegroundColor Yellow
 }
 
+# Write a parenthesis-safe launcher shim in %LOCALAPPDATA%\FireVsFire\run_host.bat
+# so browser Native Messaging works even if the user extracted into a folder like FireVsFire-NativeHost(1)
+$shimDir = Join-Path $env:LOCALAPPDATA 'FireVsFire'
+if (!(Test-Path $shimDir)) {
+  New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
+}
+$shimRunHostPath = Join-Path $shimDir 'run_host.bat'
+$shimContent = "@echo off`r`n`"$venvPython`" -u -B `"$echoHostPath`"`r`nexit /b %errorlevel%`r`n"
+$asciiNoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($shimRunHostPath, $shimContent, $asciiNoBom)
+$effectiveHostPath = $shimRunHostPath
+
 # Update Firefox manifest JSON
 $manifest = Get-Content -Raw -Path $manifestPath | ConvertFrom-Json
 if (-not $HostName) {
@@ -250,7 +262,7 @@ if (-not $allowedList.Contains('template@example.com')) {
   $allowedList.Add('template@example.com')
 }
 $manifest.allowed_extensions = $allowedList.ToArray()
-$manifest.path = $runHostPath
+$manifest.path = $effectiveHostPath
 if ($manifest.PSObject.Properties.Name -contains 'arguments') {
   $manifest.PSObject.Properties.Remove('arguments')
 }
@@ -288,7 +300,7 @@ foreach ($cid in $chromeIds) {
 if (Test-Path $chromeManifestPath) {
   $chromeManifest = Get-Content -Raw -Path $chromeManifestPath | ConvertFrom-Json
   $chromeManifest.name = $HostName
-  $chromeManifest.path = $runHostPath
+  $chromeManifest.path = $effectiveHostPath
   $chromeManifest.allowed_origins = $allowedChromeOrigins.ToArray()
   if ($chromeManifest.PSObject.Properties.Name -contains 'arguments') {
     $chromeManifest.PSObject.Properties.Remove('arguments')
@@ -303,7 +315,7 @@ if (Test-Path $chromeManifestPath) {
 $edgeManifest = [PSCustomObject]@{
   name = $HostName
   description = 'Local AI classifier bridge (Microsoft Edge)'
-  path = $runHostPath
+  path = $effectiveHostPath
   type = 'stdio'
   allowed_origins = $allowedEdgeOrigins.ToArray()
 }

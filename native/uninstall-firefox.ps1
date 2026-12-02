@@ -45,7 +45,8 @@ $targets = @(
   @{ Path = "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$HostName"; Reg = "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\$HostName" },
   @{ Path = "HKLM:\Software\Microsoft\Edge\NativeMessagingHosts\$HostName"; Reg = "HKLM\Software\Microsoft\Edge\NativeMessagingHosts\$HostName" },
   @{ Path = "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName"; Reg = "HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName" },
-  @{ Path = "HKCU:\Software\Chromium\NativeMessagingHosts\$HostName"; Reg = "HKCU\Software\Chromium\NativeMessagingHosts\$HostName" }
+  @{ Path = "HKCU:\Software\Chromium\NativeMessagingHosts\$HostName"; Reg = "HKCU\Software\Chromium\NativeMessagingHosts\$HostName" },
+  @{ Path = "HKCU:\Software\Vivaldi\NativeMessagingHosts\$HostName"; Reg = "HKCU\Software\Vivaldi\NativeMessagingHosts\$HostName" }
 )
 
 foreach ($target in $targets) {

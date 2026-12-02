@@ -76,6 +76,52 @@ function Resolve-ChromeExtensionId {
   return 'edenejcphnkefnicbnfgeidiihhbiiaa'
 }
 
+function Discover-InstalledChromiumExtensionIds {
+  $found = [System.Collections.Generic.List[string]]::new()
+  $userDataDirs = @(
+    (Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'),
+    (Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data'),
+    (Join-Path $env:LOCALAPPDATA 'BraveSoftware\Brave-Browser\User Data'),
+    (Join-Path $env:LOCALAPPDATA 'Chromium\User Data'),
+    (Join-Path $env:LOCALAPPDATA 'Vivaldi\User Data'),
+    (Join-Path $env:APPDATA 'Opera Software\Opera Stable'),
+    (Join-Path $env:APPDATA 'Opera Software\Opera GX Stable')
+  )
+  foreach ($root in $userDataDirs) {
+    if (-not $root -or -not (Test-Path $root)) { continue }
+    $prefFiles = @()
+    foreach ($fn in @('Secure Preferences', 'Preferences')) {
+      $direct = Join-Path $root $fn
+      if (Test-Path $direct) { $prefFiles += $direct }
+    }
+    Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+      foreach ($fn in @('Secure Preferences', 'Preferences')) {
+        $sub = Join-Path $_.FullName $fn
+        if (Test-Path $sub) { $prefFiles += $sub }
+      }
+    }
+    foreach ($pf in $prefFiles) {
+      try {
+        $json = Get-Content -Raw -Path $pf -Encoding UTF8 | ConvertFrom-Json
+        $settings = $json.extensions.settings
+        if (-not $settings) { continue }
+        foreach ($prop in $settings.PSObject.Properties) {
+          $eid = $prop.Name
+          $info = $prop.Value
+          $extName = ''
+          if ($info.manifest -and $info.manifest.name) {
+            $extName = [string]$info.manifest.name
+          }
+          if ($extName -match '^\s*Fire\s+Vs\s+Fire\s*$' -and $eid -match '^[a-p]{32}$') {
+            if (-not $found.Contains($eid)) { $found.Add($eid) }
+          }
+        }
+      } catch {}
+    }
+  }
+  return $found.ToArray()
+}
+
 function Ensure-Venv {
   param([string]$BasePython, [string]$VenvPath)
   if (!(Test-Path $VenvPath)) {
@@ -223,8 +269,9 @@ reg add $regKeyFirefox /ve /d "$manifestPath" /f | Out-Null
 $chromeManifestPath = Join-Path $scriptRoot 'manifest.chrome.json'
 $edgeManifestPath = Join-Path $scriptRoot 'manifest.edge.json'
 $resolvedChromeId = Resolve-ChromeExtensionId -ManifestPath $extensionManifestPath -ExplicitChromeId $ChromeExtensionId
+$discoveredChromeIds = @(Discover-InstalledChromiumExtensionIds)
 $chromeIds = [System.Collections.Generic.List[string]]::new()
-foreach ($cid in @($resolvedChromeId, 'edenejcphnkefnicbnfgeidiihhbiiaa', 'cmdmojmleokgadmlmanljfnodkklfjdh')) {
+foreach ($cid in (@($resolvedChromeId, 'edenejcphnkefnicbnfgeidiihhbiiaa', 'cmdmojmleokgadmlmanljfnodkklfjdh') + $discoveredChromeIds)) {
   if ($cid -and -not $chromeIds.Contains($cid)) {
     $chromeIds.Add($cid)
   }
@@ -268,7 +315,8 @@ $chromiumRegKeys = @(
   @{ Name = 'Chrome'; Key = "HKCU\Software\Google\Chrome\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath },
   @{ Name = 'Edge'; Key = "HKCU\Software\Microsoft\Edge\NativeMessagingHosts\$HostName"; Manifest = $edgeManifestPath },
   @{ Name = 'Brave'; Key = "HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath },
-  @{ Name = 'Chromium'; Key = "HKCU\Software\Chromium\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath }
+  @{ Name = 'Chromium'; Key = "HKCU\Software\Chromium\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath },
+  @{ Name = 'Vivaldi'; Key = "HKCU\Software\Vivaldi\NativeMessagingHosts\$HostName"; Manifest = $chromeManifestPath }
 )
 foreach ($entry in $chromiumRegKeys) {
   Write-Host "Registering $($entry.Name): $($entry.Key) -> $($entry.Manifest)"

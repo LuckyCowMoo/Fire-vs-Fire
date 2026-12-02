@@ -77,11 +77,13 @@
     return String(num);
   }
 
-  // Browsers do not inject content_scripts into chrome-extension:// or moz-extension:// pages.
+  // Browsers do not inject content_scripts into extension pages.
   // When feed.html is opened from the extension's induction page, load the extension's
   // visual effects and content script directly so the sample feed is classified live.
   if (
-    (window.location.protocol === 'chrome-extension:' || window.location.protocol === 'moz-extension:') &&
+    (window.location.protocol === 'chrome-extension:' ||
+      window.location.protocol === 'moz-extension:' ||
+      window.location.protocol === 'extension:') &&
     !window.__fvfContentLoaded
   ) {
     window.__fvfContentLoaded = true;

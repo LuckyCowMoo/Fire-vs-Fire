@@ -111,6 +111,14 @@ function Discover-InstalledChromiumExtensionIds {
           $extName = ''
           if ($info.manifest -and $info.manifest.name) {
             $extName = [string]$info.manifest.name
+          } elseif ($info.path -and (Test-Path $info.path)) {
+            $unpackedManifest = Join-Path ([string]$info.path) 'manifest.json'
+            if (Test-Path $unpackedManifest) {
+              try {
+                $um = Get-Content -Raw -Path $unpackedManifest -Encoding UTF8 | ConvertFrom-Json
+                if ($um.name) { $extName = [string]$um.name }
+              } catch {}
+            }
           }
           if ($extName -match '^\s*Fire\s+Vs\s+Fire\s*$' -and $eid -match '^[a-p]{32}$') {
             if (-not $found.Contains($eid)) { $found.Add($eid) }

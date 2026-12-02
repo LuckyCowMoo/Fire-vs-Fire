@@ -58,7 +58,6 @@ let disableUpdateNotifications = false;
 let settingsLoaded = false;
 let latestUpdateStatus = null;
 
-const refreshBtn = document.getElementById('refresh-models');
 const modelStatusEl = document.getElementById('model-status');
 const updateBannerWrapEl = document.getElementById('update-banner-wrap');
 const hostUpdateBannerBtn = document.getElementById('host-update-banner-btn');
@@ -2723,15 +2722,12 @@ async function fetchModels({ forceUpdateCheck = false } = {}) {
   }
 }
 
-if (refreshBtn) {
-  refreshBtn.addEventListener('click', () => fetchModels({ forceUpdateCheck: !disableUpdateNotifications }));
-  const openOnboardingBtn = document.getElementById('open-onboarding');
-  if (openOnboardingBtn) {
-    openOnboardingBtn.addEventListener('click', () => {
-      const msgType = isHostConnected ? 'OPEN_MODELS_HUB' : 'OPEN_ONBOARDING';
-      ext.runtime.sendMessage({ type: msgType }).catch(() => {});
-    });
-  }
+const openOnboardingBtn = document.getElementById('open-onboarding');
+if (openOnboardingBtn) {
+  openOnboardingBtn.addEventListener('click', () => {
+    const msgType = isHostConnected ? 'OPEN_MODELS_HUB' : 'OPEN_ONBOARDING';
+    ext.runtime.sendMessage({ type: msgType }).catch(() => {});
+  });
 }
 
 window.addEventListener('focus', () => {
@@ -3087,7 +3083,7 @@ function initNavButtonsAndHostUpdater() {
       try {
         const resp = await ext.runtime.sendMessage({ type: 'CHECK_NATIVE_UPDATE', force: true });
         checkUpdateBtn.disabled = false;
-        checkUpdateBtn.innerHTML = '<span>↻ Check for Updates</span>';
+        checkUpdateBtn.textContent = 'Check for Updates';
 
         if (resp && resp.ok && resp.updateInfo) {
           const info = resp.updateInfo;
@@ -3106,17 +3102,17 @@ function initNavButtonsAndHostUpdater() {
             const dlUrl = escapeHtml(info.downloadUrl || 'https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/latest');
             const diffDetail = diffCount > 0 ? ` — ${diffCount} file(s) differ` : '';
             html += `
-              <div style="color: #ff9d66; font-weight: 600; margin-bottom: 4px;">⚡ Host Update Available (${escapeHtml(relTag)}${diffDetail})</div>
+              <div style="color: #ff9d66; font-weight: 600; margin-bottom: 4px;">Host Update Available (${escapeHtml(relTag)}${diffDetail})</div>
               <div style="color: var(--text-muted); font-size: 11px; margin-bottom: 8px;">${escapeHtml(info.releaseNotes || 'Differs from current GitHub release.')}</div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: ${outdated.length ? '8px' : '0'};">
-                ${resp.connected ? '<button type="button" id="apply-native-update-btn" class="btn btn-outline" style="font-size: 11px; padding: 4px 10px; border-color: #2ecc71; color: #2ecc71;">⚡ Update In-Place Now</button>' : ''}
+                ${resp.connected ? '<button type="button" id="apply-native-update-btn" class="btn btn-outline" style="font-size: 11px; padding: 4px 10px; border-color: #2ecc71; color: #2ecc71;">Update In-Place Now</button>' : ''}
                 <a href="${dlUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="font-size: 11px; padding: 4px 10px; text-decoration: none;">Download ZIP</a>
               </div>
             `;
           } else if (info.checked === false) {
-            html += `<div style="color: #f1c40f; margin-bottom: ${outdated.length ? '6px' : '0'};">⚠️ Could not verify GitHub release (network unavailable).</div>`;
+            html += `<div style="color: #f1c40f; margin-bottom: ${outdated.length ? '6px' : '0'};">Could not verify GitHub release (network unavailable).</div>`;
           } else {
-            html += `<div style="color: #2ecc71; margin-bottom: ${outdated.length ? '6px' : '0'};">✅ Native Host matches GitHub release (${escapeHtml(relTag)}).</div>`;
+            html += `<div style="color: #2ecc71; margin-bottom: ${outdated.length ? '6px' : '0'};">Native Host matches GitHub release (${escapeHtml(relTag)}).</div>`;
           }
 
           if (outdated.length > 0) {
@@ -3128,7 +3124,7 @@ function initNavButtonsAndHostUpdater() {
               ))
               .join('');
             html += `
-              <div style="color: #ffd099; font-weight: 600; margin-bottom: 4px;">⚡ Classifier Update${outdated.length > 1 ? 's' : ''} Available:</div>
+              <div style="color: #ffd099; font-weight: 600; margin-bottom: 4px;">Classifier Update${outdated.length > 1 ? 's' : ''} Available:</div>
               <ul style="margin: 0 0 8px 16px; padding: 0; font-size: 11px; color: var(--text-secondary);">${listItems}</ul>
               <button type="button" id="open-classifier-updates-btn" class="btn btn-outline" style="font-size: 11px; padding: 4px 10px; border-color: #ff9838; color: #ffd099;">Open FvF Classifiers</button>
             `;
@@ -3144,14 +3140,14 @@ function initNavButtonsAndHostUpdater() {
               try {
                 const applyResp = await ext.runtime.sendMessage({ type: 'APPLY_NATIVE_UPDATE' });
                 if (applyResp && applyResp.ok && applyResp.result && applyResp.result.ok) {
-                  updateStatusEl.innerHTML = `<span style="color: #2ecc71; font-weight: 600;">✅ ${escapeHtml(applyResp.result?.message || 'Updated successfully!')}</span>`;
+                  updateStatusEl.innerHTML = `<span style="color: #2ecc71; font-weight: 600;">${escapeHtml(applyResp.result?.message || 'Updated successfully!')}</span>`;
                   await refreshHostStatus();
                   await fetchModels({ forceUpdateCheck: true });
                 } else {
-                  updateStatusEl.innerHTML = `<span style="color: #e74c3c;">❌ Update failed: ${escapeHtml(applyResp?.error || 'Unknown error')}</span>`;
+                  updateStatusEl.innerHTML = `<span style="color: #e74c3c;">Update failed: ${escapeHtml(applyResp?.error || 'Unknown error')}</span>`;
                 }
               } catch (e) {
-                updateStatusEl.innerHTML = `<span style="color: #e74c3c;">❌ Error: ${escapeHtml(e.message)}</span>`;
+                updateStatusEl.innerHTML = `<span style="color: #e74c3c;">Error: ${escapeHtml(e.message)}</span>`;
               }
             });
           }
@@ -3171,7 +3167,7 @@ function initNavButtonsAndHostUpdater() {
         }
       } catch (err) {
         checkUpdateBtn.disabled = false;
-        checkUpdateBtn.innerHTML = '<span>↻ Check for Updates</span>';
+        checkUpdateBtn.textContent = 'Check for Updates';
         updateStatusEl.innerHTML = `<span style="color: #e74c3c;">Error: ${escapeHtml(err.message || String(err))}</span>`;
       }
     });

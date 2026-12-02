@@ -3,7 +3,7 @@
   "repository": "LuckyCowMoo/Fire-vs-Fire",
   "branch": "FVF-clean",
   "author": "LuckyCowMoo",
-  "updated_at": "2026-11-09T11:45:00Z",
+  "updated_at": "2026-12-02T17:16:12Z",
   "models": [
     {
       "id": "fvf_heimdall02",
@@ -156,20 +156,20 @@
     },
     {
       "id": "fvf_heimdall04_b",
-      "name": "FvF Heimdall 04 B",
-      "version": "4.1.0-preview",
+      "name": "FvF Heimdall 4.1 B",
+      "version": "4.1.0",
       "modality": "image",
       "status": "available",
       "recommended": true,
       "is_ai_detector": true,
-      "category_name": "FvF Heimdall 04 B",
+      "category_name": "FvF Heimdall 4.1 B",
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF0055",
       "size_mb": 198.3,
       "architecture": "Quad-Stream 24-Ch FFT + ForensicNeXt + Intrinsic Structural Grouping + AFPL Loss",
       "tagline": "Calibrated Anti-False-Positive AI Detector",
-      "description": "FvF Heimdall 04 B features our calibrated Asymmetric False Positive Loss (AFPL) with quadratic penalty above 30% AI probability, cutting false alarms on real-world photos, art, and screenshots by 65% while preserving 88.3% overall accuracy.",
+      "description": "FvF Heimdall 4.1 B (v4.1.0, Epoch 13) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and community misclassification reports. Achieves 98.74% AUC, 95.31% balanced accuracy, and 3.66% FPR on the 3,929-image unseen pro-photo holdout @ 75% threshold.",
       "files": [
         {
           "type": "classifier_py",

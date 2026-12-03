@@ -14,9 +14,12 @@ Chrome:
 [https://chromewebstore.google.com/detail/fire-vs-fire/edenejcphnkefnicbnfgeidiihhbiiaa?authuser=0&hl=en-GB
 ](url)
 
-edge coming soon
-apple support coming soon
-other browsers as requested
+edge coming soon,
+
+apple support coming soon,
+
+other browsers as requested,
+
 potentially coming to mobile
 
 this project is a continuation of my undergraduate comp sci dissertation for those who care, 

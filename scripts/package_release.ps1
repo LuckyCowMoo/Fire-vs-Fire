@@ -102,9 +102,30 @@ $extZip = Join-Path $distDir "FireVsFire-BrowserExtension.zip"
 $extZipVersioned = Join-Path $distDir "FireVsFire-BrowserExtension-v$Version.zip"
 New-PosixZip -SourceDir $extTemp -DestinationZip $extZip
 Copy-Item -Path $extZip -Destination $extZipVersioned -Force
+
+# Build Chrome Web Store / Microsoft Edge Add-ons compliant MV3 package
+# (strips Firefox-only `background.scripts` and `browser_specific_settings`)
+$chromiumManifestPath = Join-Path $extTemp "manifest.json"
+$chromiumManifest = Get-Content -Path $chromiumManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$chromiumManifest.background = [PSCustomObject]@{
+    service_worker = "background/background.js"
+}
+if ($chromiumManifest.PSObject.Properties.Name -contains 'browser_specific_settings') {
+    $chromiumManifest.PSObject.Properties.Remove('browser_specific_settings')
+}
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($chromiumManifestPath, ($chromiumManifest | ConvertTo-Json -Depth 10), $utf8NoBom)
+
+$chromiumZip = Join-Path $distDir "FireVsFire-BrowserExtension-Chrome-Edge.zip"
+$chromiumZipVersioned = Join-Path $distDir "FireVsFire-BrowserExtension-Chrome-Edge-v$Version.zip"
+New-PosixZip -SourceDir $extTemp -DestinationZip $chromiumZip
+Copy-Item -Path $chromiumZip -Destination $chromiumZipVersioned -Force
+
 Remove-Item -Recurse -Force $extTemp
 Write-Host "  -> Created: $extZip" -ForegroundColor Green
 Write-Host "  -> Created: $extZipVersioned" -ForegroundColor Green
+Write-Host "  -> Created: $chromiumZip" -ForegroundColor Green
+Write-Host "  -> Created: $chromiumZipVersioned" -ForegroundColor Green
 
 # ---------------------------------------------------------------------------
 # 2. Package Backend Native Server
@@ -167,6 +188,7 @@ Write-Host "  Packaging Complete! Output in ./dist/" -ForegroundColor Cyan
 Write-Host "=============================================" -ForegroundColor Cyan
 Write-Host "When publishing to GitHub Releases:"
 Write-Host "  1. Attach: $extZip"
-Write-Host "  2. Attach: $serverZip"
-Write-Host "  3. Attach: native/classifiers/fvf_heimdall_02_best.pt"
-Write-Host "  4. Attach: native/classifiers/fvf_heimdall_03_best.pt"
+Write-Host "  2. Attach: $chromiumZip"
+Write-Host "  3. Attach: $serverZip"
+Write-Host "  4. Attach: native/classifiers/fvf_heimdall_02_best.pt"
+Write-Host "  5. Attach: native/classifiers/fvf_heimdall_03_best.pt"

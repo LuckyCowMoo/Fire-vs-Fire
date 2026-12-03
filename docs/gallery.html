@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en" data-fvf-onboarding="true">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fire vs Fire - Image Library Gallery</title>
+    <link rel="icon" type="image/svg+xml" href="./assets/icon-red.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css?v=2.2.0" />
+    <link rel="stylesheet" href="./gallery.css?v=1.2.0" />
+  </head>
+  <body>
+    <canvas id="ember-webgl-canvas" aria-hidden="true"></canvas>
+
+    <div class="site-shell gallery-shell">
+      <header class="gallery-header glass-card-3d">
+        <div class="gallery-header-top">
+          <div class="gallery-library-picker">
+            <label for="gallery-library-select" class="gallery-select-label">Library:</label>
+            <select id="gallery-library-select" class="gallery-library-select" aria-label="Select image library">
+              <option value="">Loading libraries...</option>
+            </select>
+          </div>
+          <div class="gallery-header-controls-right">
+            <button type="button" id="gallery-list-btn" class="btn-ember-outline gallery-list-btn" title="View disabled images list">
+              List
+            </button>
+            <div class="gallery-filters" role="group" aria-label="Filter images by status">
+              <button type="button" class="gallery-filter-btn active" data-filter="all">All</button>
+              <button type="button" class="gallery-filter-btn" data-filter="enabled">Enabled</button>
+              <button type="button" class="gallery-filter-btn" data-filter="disabled">Disabled</button>
+            </div>
+          </div>
+        </div>
+
+        <input
+          type="search"
+          id="gallery-search"
+          class="gallery-search"
+          placeholder="Search..."
+          autocomplete="off"
+          aria-label="Search images"
+        />
+      </header>
+
+      <div id="gallery-status" class="gallery-status" hidden></div>
+      <main id="gallery-grid" class="gallery-grid"></main>
+      <div id="gallery-load-more" class="gallery-load-more" hidden>Loading more images...</div>
+      <div id="gallery-scroll-sentinel" class="gallery-scroll-sentinel" aria-hidden="true"></div>
+    </div>
+
+    <div id="gallery-lightbox" class="gallery-lightbox" hidden>
+      <div class="gallery-lightbox-backdrop" id="gallery-lightbox-backdrop"></div>
+      <div class="gallery-lightbox-dialog glass-card-3d" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+        <div class="gallery-lightbox-head">
+          <div class="lightbox-title-wrap">
+            <div id="lightbox-title" class="lightbox-title"></div>
+            <div id="lightbox-meta" class="lightbox-meta"></div>
+          </div>
+          <div class="gallery-list-head-actions">
+            <label class="switch" id="lightbox-toggle-wrap" title="Enable or disable this image">
+              <input type="checkbox" id="lightbox-enable-toggle" aria-label="Enable image for selection" />
+              <span class="capsule-track" aria-hidden="true">
+                <span class="capsule-thumb"><span class="capsule-dots"><i></i><i></i><i></i></span></span>
+              </span>
+            </label>
+            <button type="button" id="lightbox-close-btn" class="btn-ember-outline gallery-close-btn">Close</button>
+          </div>
+        </div>
+        <div class="lightbox-stage">
+          <button type="button" id="lightbox-prev-btn" class="lightbox-nav-btn lightbox-prev-btn" aria-label="Previous image">&lsaquo;</button>
+          <img id="lightbox-img" alt="" />
+          <button type="button" id="lightbox-next-btn" class="lightbox-nav-btn lightbox-next-btn" aria-label="Next image">&rsaquo;</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="gallery-list-modal" class="gallery-lightbox" hidden>
+      <div class="gallery-lightbox-backdrop" id="gallery-list-backdrop"></div>
+      <div class="gallery-list-dialog glass-card-3d" role="dialog" aria-modal="true" aria-labelledby="gallery-list-title">
+        <div class="gallery-lightbox-head">
+          <div class="lightbox-title-wrap">
+            <div id="gallery-list-title" class="lightbox-title">Disabled Images</div>
+            <div id="gallery-list-subtitle" class="lightbox-meta">Images toggled off in this library</div>
+          </div>
+          <div class="gallery-list-head-actions">
+            <button type="button" id="gallery-list-copy-btn" class="btn-fire gallery-copy-btn">Copy list</button>
+            <button type="button" id="gallery-list-close-btn" class="btn-ember-outline gallery-close-btn">Close</button>
+          </div>
+        </div>
+        <div id="gallery-list-body" class="gallery-list-body"></div>
+      </div>
+    </div>
+
+    <script src="./gallery.js?v=1.2.0"></script>
+  </body>
+</html>

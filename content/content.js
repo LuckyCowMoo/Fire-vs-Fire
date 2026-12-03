@@ -95,6 +95,10 @@ let settingsLoaded = false;        // Guard against classifying with unloaded de
 let processedImages = new WeakSet(); // WeakSet: elements automatically GC'd when removed from DOM
 let itemResults = new Map();     // itemId -> { modality, ensembles: { ensembleId: { score, label, displayLabel } } }
 let pendingItemIds = new Set();  // Item IDs queued for classification (awaiting result)
+const safeFlashedItemIds = new Set(); // Safe-item IDs that already played the completion flash
+const replacementImageCache = new Map(); // "${libId}|${itemId}" -> JPEG dataUrl
+const replacementImageInFlight = new Set();
+const replacementPushTimers = new Map(); // "${libId}|${itemId}" -> fallback timeout id
 let lastEnsembleSignature = null;
 let lastEnsembleStyleSignature = null;
 let ensembleByIdCache = null;
@@ -150,6 +154,13 @@ function getEnsembleConfigs() {
   return settings.ensembles;
 }
 
+function getEnsemblePriority(ens) {
+  if (typeof ens?.priority === 'number' && Number.isFinite(ens.priority)) {
+    return Math.max(1, Math.min(10, Math.round(ens.priority)));
+  }
+  return 5;
+}
+
 function getEnsemblesByModality() {
   const ensembles = getEnsembleConfigs();
   const byModality = { image: [], text: [] };
@@ -158,6 +169,8 @@ function getEnsemblesByModality() {
     if (ens.modality === 'image') byModality.image.push(ens);
     if (ens.modality === 'text') byModality.text.push(ens);
   });
+  byModality.image.sort((a, b) => getEnsemblePriority(a) - getEnsemblePriority(b));
+  byModality.text.sort((a, b) => getEnsemblePriority(a) - getEnsemblePriority(b));
   return byModality;
 }
 
@@ -171,15 +184,23 @@ function buildModelConfig() {
   const ensemblesByModality = getEnsemblesByModality();
   return {
     ensemblesByModality: {
-      image: (ensemblesByModality.image || []).map((ens) => ({
+      image: (ensemblesByModality.image || []).map((ens, idx) => ({
         id: ens.id,
+        order: idx,
         classifiers: ens.classifiers || [],
-        weights: ens.weights || null
+        weights: ens.weights || null,
+        priority: getEnsemblePriority(ens),
+        threshold: typeof ens.threshold === 'number' ? ens.threshold : 0.5,
+        replaceMode: ens?.styles?.image?.replaceMode || 'off',
+        replaceLibraryId: typeof ens?.styles?.image?.replaceLibraryId === 'string'
+          ? ens.styles.image.replaceLibraryId.trim()
+          : ''
       })),
       text: (ensemblesByModality.text || []).map((ens) => ({
         id: ens.id,
         classifiers: ens.classifiers || [],
-        weights: ens.weights || null
+        weights: ens.weights || null,
+        priority: getEnsemblePriority(ens)
       }))
     },
     lazyLoad: settings.lazyLoad,
@@ -200,6 +221,9 @@ function computeEnsembleSignature(ensembles, includeStyles) {
       base.weights = Array.isArray(ens.weights) ? [...ens.weights] : null;
       base.name = typeof ens.name === 'string' ? ens.name.trim() : '';
       base.threshold = typeof ens.threshold === 'number' ? ens.threshold : 0.75;
+      base.priority = getEnsemblePriority(ens);
+      base.flagByDefault = Boolean(ens.flagByDefault);
+      base.safeFlash = Boolean(ens.safeFlash);
       base.styles = ens.styles || {};
     }
     return base;
@@ -283,7 +307,7 @@ function unindexImageElement(el) {
   elementIndexedSrcs.delete(el);
 }
 
-function trackElement(itemId, element) {
+function trackElement(itemId, element, preservePrimary = false) {
   if (!itemId || !element) return;
   const existing = elementMap.get(itemId);
   if (!existing) {
@@ -293,7 +317,9 @@ function trackElement(itemId, element) {
   } else {
     elementMap.set(itemId, new Set([existing, element]));
   }
-  elementToItemId.set(element, itemId);
+  if (!preservePrimary || !elementToItemId.has(element)) {
+    elementToItemId.set(element, itemId);
+  }
   if (element.tagName?.toLowerCase() === 'img') {
     indexImageSrc(itemId, element);
     if (element.currentSrc && element.currentSrc !== itemId) indexImageSrc(element.currentSrc, element);
@@ -320,6 +346,12 @@ function getElementsForItem(itemId) {
 
 function hasResultsForElement(el) {
   if (!el) return false;
+  if (el.dataset && (el.dataset.aiImageStyle || el.dataset.fvfPendingDefault === '1')) {
+    return true;
+  }
+  if (el.classList && el.classList.contains('ai-detected')) {
+    return true;
+  }
   const itemId = elementToItemId.get(el);
   return itemId != null && itemResults.has(itemId);
 }
@@ -536,7 +568,7 @@ function clearVisualHover() {
 }
 
 function hitTestPointer(x, y, target) {
-  const needVisual = aiDetectedImageCount > 0;
+  const needVisual = aiDetectedImageCount > 0 || Boolean(currentHoverEl);
   const needPriority = pendingItemIds.size > 0;
   let visualEl = null;
   let priorityEl = null;
@@ -754,11 +786,211 @@ function imageToBase64(imgElement) {
   }
 }
 
+function resolveReplacementLibraryId(matched) {
+  if (!Array.isArray(matched)) return '';
+  for (const m of matched) {
+    const imgStyles = m?.cfg?.styles?.image;
+    const mode = imgStyles?.replaceMode || 'off';
+    const libId = typeof imgStyles?.replaceLibraryId === 'string' ? imgStyles.replaceLibraryId.trim() : '';
+    if (mode !== 'off' && libId) return libId;
+  }
+  return '';
+}
+
+function clearReplacementPushTimer(cacheKey) {
+  const timer = replacementPushTimers.get(cacheKey);
+  if (timer) {
+    clearTimeout(timer);
+    replacementPushTimers.delete(cacheKey);
+  }
+}
+
+function markReplacementPushIncoming(itemId, libId) {
+  if (!itemId || !libId) return;
+  const cacheKey = `${libId}|${itemId}`;
+  if (replacementImageCache.has(cacheKey) || replacementImageInFlight.has(cacheKey)) return;
+  replacementImageInFlight.add(cacheKey);
+  const timer = setTimeout(() => {
+    replacementPushTimers.delete(cacheKey);
+    if (!replacementImageCache.has(cacheKey) && replacementImageInFlight.has(cacheKey)) {
+      replacementImageInFlight.delete(cacheKey);
+      applyStylesForItem(itemId);
+    }
+  }, 2500);
+  replacementPushTimers.set(cacheKey, timer);
+}
+
+function wasReplacementOverwrittenByPage(el) {
+  if (!el || !el.dataset || el.dataset.fvfShowingReplacement !== '1') return false;
+  const activeRepUrl = typeof VE.getReplacementUrl === 'function' ? VE.getReplacementUrl(el) : '';
+  const curSrc = el.currentSrc || el.getAttribute('src') || el.src || '';
+  if (el.hasAttribute && el.hasAttribute('srcset')) return true;
+  if (!curSrc) return false;
+  if (activeRepUrl) return curSrc !== activeRepUrl;
+  return !curSrc.startsWith('data:image/');
+}
+
+function reassertReplacementIfOverwritten(el) {
+  if (!el || !el.isConnected || !el.dataset || el.dataset.fvfOriginalSrc === undefined) return false;
+  if (!wasReplacementOverwrittenByPage(el)) return false;
+
+  const activeRepUrl = typeof VE.getReplacementUrl === 'function' ? VE.getReplacementUrl(el) : '';
+  const curSrc = el.currentSrc || el.getAttribute('src') || el.src || '';
+  if (curSrc && (!activeRepUrl || curSrc !== activeRepUrl)) {
+    el.dataset.fvfOriginalSrc = el.getAttribute('src') || curSrc;
+  }
+  if (el.hasAttribute && el.hasAttribute('srcset')) {
+    el.dataset.fvfOriginalSrcset = el.getAttribute('srcset') || '';
+  }
+  el.dataset.fvfShowingReplacement = '0';
+
+  const trackedId = elementToItemId.get(el) || '';
+  if (trackedId && itemResults.has(trackedId)) {
+    applyStylesForItem(trackedId);
+  } else if (el.dataset.aiImageStyle) {
+    VE.applyImageInteractionState(
+      el,
+      el.classList.contains('fvf-hover-active') ? 'hover' : 'rest',
+      settings
+    );
+  }
+  return true;
+}
+
+function requestReplacementImageAsync(itemId, libId, elements, onLoaded) {
+  if (!itemId || !libId) return '';
+  const cacheKey = `${libId}|${itemId}`;
+  if (replacementImageCache.has(cacheKey)) {
+    return replacementImageCache.get(cacheKey) || '';
+  }
+  if (replacementImageInFlight.has(cacheKey)) return '';
+  replacementImageInFlight.add(cacheKey);
+
+  let aspectRatio = 1.0;
+  const refEl = Array.isArray(elements) ? elements.find((el) => el && el.isConnected) : null;
+  if (refEl) {
+    const rect = refEl.getBoundingClientRect ? refEl.getBoundingClientRect() : null;
+    const w = (rect && rect.width > 0 ? rect.width : 0) || refEl.naturalWidth || 0;
+    const h = (rect && rect.height > 0 ? rect.height : 0) || refEl.naturalHeight || 0;
+    if (w > 0 && h > 0) aspectRatio = w / h;
+  }
+
+  ext.runtime.sendMessage({
+    type: 'GET_REPLACEMENT_IMAGE',
+    libraryId: libId,
+    aspectRatio,
+    seed: itemId,
+    pageSessionId: currentPageId
+  }).then((res) => {
+    replacementImageInFlight.delete(cacheKey);
+    if (res && res.ok && res.dataUrl) {
+      replacementImageCache.set(cacheKey, res.dataUrl);
+      if (typeof onLoaded === 'function') onLoaded(res.dataUrl);
+    }
+  }).catch(() => {
+    replacementImageInFlight.delete(cacheKey);
+  });
+  return '';
+}
+
+function applyPendingDefaultFlags(itemId, modality) {
+  if (isBellowsCollectorActive() || !settings.enabled || !itemId) return;
+  const enabledList = getEnsemblesByModality()[modality] || [];
+  const defaultFlagged = enabledList.filter((cfg) => cfg && cfg.flagByDefault === true);
+  if (!defaultFlagged.length) return;
+
+  const existingEntry = itemResults.get(itemId);
+  const existingMap = existingEntry && existingEntry.ensembles ? existingEntry.ensembles : {};
+  if (existingEntry && defaultFlagged.every((cfg) => Boolean(existingMap[cfg.id]))) {
+    return;
+  }
+
+  const elements = getElementsForItem(itemId).filter(
+    (el) => el && el.isConnected && !(typeof el.closest === 'function' && el.closest('#fvf-community-report-backdrop'))
+  );
+  if (!elements.length) return;
+
+  const matched = defaultFlagged
+    .filter((cfg) => !existingMap[cfg.id])
+    .map((cfg) => ({
+      cfg,
+      score: 1.0,
+      displayLabel: getEnsembleDisplayLabel(cfg) || 'Blocked',
+      classifiers: {}
+    }));
+  if (!matched.length) return;
+
+  if (modality === 'image') {
+    const repLibId = resolveReplacementLibraryId(matched);
+    const cachedRepUrl = repLibId
+      ? requestReplacementImageAsync(itemId, repLibId, elements, () => {
+          if (pendingItemIds.has(itemId) && !itemResults.has(itemId)) {
+            applyPendingDefaultFlags(itemId, 'image');
+          } else if (itemResults.has(itemId)) {
+            applyStylesForItem(itemId);
+          }
+        })
+      : '';
+    elements.forEach((element) => {
+      const wasDetected = element.classList.contains('ai-detected');
+      if (element.dataset) element.dataset.fvfPendingDefault = '1';
+      VE.applyImageMatchedStyles(element, matched, settings, { replacementDataUrl: cachedRepUrl });
+      if (!wasDetected && element.classList.contains('ai-detected')) {
+        aiDetectedImageCount += 1;
+        updateHoverHandlerAttachment();
+      }
+    });
+  } else if (modality === 'text') {
+    elements.forEach((element) => {
+      if (element.dataset) element.dataset.fvfPendingDefault = '1';
+      VE.applyTextMatchedStyles(element, matched, settings, {
+        onMouseLeave: () => applyStylesForItem(itemId)
+      });
+    });
+  }
+}
+
+function clearPendingDefaultFlagsIfUnclassified(itemId, modality) {
+  if (!itemId || itemResults.has(itemId)) return;
+  getElementsForItem(itemId).forEach((el) => {
+    if (!el || !el.isConnected || !el.dataset || el.dataset.fvfPendingDefault !== '1') return;
+    delete el.dataset.fvfPendingDefault;
+    if (modality === 'image') {
+      if (el.classList.contains('ai-detected')) {
+        aiDetectedImageCount = Math.max(0, aiDetectedImageCount - 1);
+      }
+      VE.clearImageStyles(el);
+      updateHoverHandlerAttachment();
+    } else if (modality === 'text') {
+      VE.clearTextStyles(el);
+    }
+  });
+}
+
+function triggerSafeFlash(element, modality) {
+  if (!element || !element.classList) return;
+  const flashClass = modality === 'image' ? 'fvf-safe-flash' : 'fvf-safe-flash-text';
+  if (modality === 'image') {
+    element.style.removeProperty('animation');
+    element.style.removeProperty('box-shadow');
+    element.style.removeProperty('filter');
+  }
+  element.classList.remove(flashClass);
+  void element.offsetWidth;
+  element.classList.add(flashClass);
+  setTimeout(() => {
+    if (element.isConnected) {
+      element.classList.remove(flashClass);
+    }
+  }, 700);
+}
+
 function dispatchSingleImageItem(imgObj, modelConfig) {
   if (!imgObj || !imgObj.element) return;
   const itemId = imgObj.src || ('img-unknown-' + Math.random());
   trackElement(itemId, imgObj.element);
   pendingItemIds.add(itemId);
+  applyPendingDefaultFlags(itemId, 'image');
   updateHoverHandlerAttachment();
 
   const inViewport = Boolean(imgObj.inViewport ?? isElementInViewport(imgObj.element));
@@ -771,6 +1003,14 @@ function dispatchSingleImageItem(imgObj, modelConfig) {
   const localBase64 = imageToBase64(imgObj.element);
   const upgradedSrc = imgObj.investigatorSrc || null;
   const quality = getCaptureQuality();
+
+  let aspectRatio = null;
+  const imgRect = imgObj.element.getBoundingClientRect ? imgObj.element.getBoundingClientRect() : null;
+  const rw = (imgRect && imgRect.width > 0 ? imgRect.width : 0) || imgObj.width || imgObj.element.naturalWidth || 0;
+  const rh = (imgRect && imgRect.height > 0 ? imgRect.height : 0) || imgObj.height || imgObj.element.naturalHeight || 0;
+  if (rw > 0 && rh > 0) {
+    aspectRatio = Math.round((rw / rh) * 10000) / 10000;
+  }
 
   if (settings.verboseLogs) {
     const modeLabel = upgradedSrc
@@ -793,6 +1033,7 @@ function dispatchSingleImageItem(imgObj, modelConfig) {
     captureQuality: quality,
     width: imgObj.width || null,
     height: imgObj.height || null,
+    aspectRatio,
     model: modelConfig
   };
   if (upgradedSrc) {
@@ -806,6 +1047,7 @@ function dispatchSingleImageItem(imgObj, modelConfig) {
   ext.runtime.sendMessage(messagePayload).then((resp) => {
     if (resp && resp.ok === false && resp.error !== 'paused_by_power_policy') {
       pendingItemIds.delete(itemId);
+      clearPendingDefaultFlagsIfUnclassified(itemId, 'image');
       seenImageUrls.delete(imgObj.src);
       processedImages.delete(imgObj.element);
       if (imgObj.element && imgObj.element.dataset) {
@@ -815,6 +1057,7 @@ function dispatchSingleImageItem(imgObj, modelConfig) {
     }
   }).catch((err) => {
     pendingItemIds.delete(itemId);
+    clearPendingDefaultFlagsIfUnclassified(itemId, 'image');
     seenImageUrls.delete(imgObj.src);
     processedImages.delete(imgObj.element);
     if (settings.verboseLogs) {
@@ -833,6 +1076,7 @@ function dispatchSingleTextItem(section, modelConfig) {
     if (el) trackElement(itemId, el);
   });
   pendingItemIds.add(itemId);
+  applyPendingDefaultFlags(itemId, 'text');
   updateHoverHandlerAttachment();
 
   const inViewport = elements.some((el) => isElementInViewport(el));
@@ -849,6 +1093,8 @@ function dispatchSingleTextItem(section, modelConfig) {
     context: section.selector || section.tag,
     model: modelConfig
   }).catch((err) => {
+    pendingItemIds.delete(itemId);
+    clearPendingDefaultFlagsIfUnclassified(itemId, 'text');
     if (settings.verboseLogs) {
       console.warn('[AI Detector] Failed to send single text item:', err);
     }
@@ -1069,6 +1315,18 @@ function processMutationBatch(mutations) {
     if (hasImages && mutation.type === 'attributes' && (mutation.attributeName === 'src' || mutation.attributeName === 'srcset')) {
       const el = mutation.target;
       if (el.tagName && el.tagName.toLowerCase() === 'img') {
+        if (el.classList && el.classList.contains('fvf-crossfade-ghost')) {
+          return;
+        }
+        if (el.dataset && el.dataset.fvfSwappingSrc === '1' && !wasReplacementOverwrittenByPage(el)) {
+          return;
+        }
+        if (el.dataset && el.dataset.fvfOriginalSrc !== undefined) {
+          // If the site's own lazy-loader or framework overwrote `src`/`srcset` while our replacement was active,
+          // preserve the upgraded URL as `fvfOriginalSrc` and immediately re-assert the replacement image.
+          reassertReplacementIfOverwritten(el);
+          return;
+        }
         const newSrc = el.currentSrc || el.src || el.getAttribute('src') || '';
         const oldItemId = elementToItemId.get(el);
         if (processedImages.has(el)) {
@@ -1077,7 +1335,7 @@ function processMutationBatch(mutations) {
             (!oldItemId && newSrc && seenImageUrls.has(newSrc))
           ) {
             if (oldItemId && newSrc && oldItemId !== newSrc) {
-              trackElement(newSrc, el);
+              trackElement(newSrc, el, true);
               trackElement(oldItemId, el);
               if (itemResults.has(oldItemId) && !itemResults.has(newSrc)) {
                 itemResults.set(newSrc, itemResults.get(oldItemId));
@@ -1258,7 +1516,7 @@ function initIntersectionObserver() {
         // Case 1: Image was already queued offscreen (P2) and just scrolled into view -> boost to P1!
         if (processedImages.has(el)) {
           const trackedId = elementToItemId.get(el) || el.src;
-          if (trackedId && !itemResults.has(trackedId)) {
+          if (!reassertReplacementIfOverwritten(el) && trackedId && !itemResults.has(trackedId)) {
             boostItemIds.push(trackedId);
           }
           unobserveImage(el);
@@ -1763,7 +2021,17 @@ function processImageElement(el, isLazy = false) {
   if (!settingsLoaded) return null;
   if (isBellowsCollectorActive()) return null;
   if (!el || el.tagName.toLowerCase() !== 'img') return null;
+  if (el.classList && el.classList.contains('fvf-crossfade-ghost')) return null;
   if (typeof el.closest === 'function' && el.closest('#fvf-community-report-backdrop')) return null;
+
+  // Guard: never treat our own replacement data URL or an in-flight replacement swap as a new image to classify,
+  // but re-assert our replacement if the page's lazy-loader overwrote `src` or `srcset` while offscreen.
+  if (el.dataset && (el.dataset.fvfOriginalSrc !== undefined || el.dataset.fvfSwappingSrc === '1')) {
+    if (!el.classList.contains('fvf-hover-active')) {
+      reassertReplacementIfOverwritten(el);
+    }
+    return null;
+  }
 
   const src = el.currentSrc || el.src || el.getAttribute('src') || '';
   const prevTrackedId = elementToItemId.get(el);
@@ -1771,8 +2039,19 @@ function processImageElement(el, isLazy = false) {
     if (src && prevTrackedId && !isSameResponsiveImageAsset(prevTrackedId, src, el)) {
       releaseElementTracking(el);
     } else {
-      if (prevTrackedId && itemResults.has(prevTrackedId) && !el.classList.contains('ai-detected')) {
-        applyStylesForItem(prevTrackedId);
+      if (prevTrackedId && itemResults.has(prevTrackedId)) {
+        if (!el.classList.contains('ai-detected')) {
+          applyStylesForItem(prevTrackedId);
+        } else if (!el.classList.contains('fvf-hover-active') && el.dataset?.fvfShowingReplacement !== '1') {
+          let wantsReplace = false;
+          try {
+            const parsed = el.dataset?.aiImageStyle ? JSON.parse(el.dataset.aiImageStyle) : null;
+            wantsReplace = Boolean(parsed && parsed.replaceMode && parsed.replaceMode !== 'off');
+          } catch (_) {}
+          if (wantsReplace) {
+            applyStylesForItem(prevTrackedId);
+          }
+        }
       }
       return null;
     }
@@ -1793,6 +2072,7 @@ function processImageElement(el, isLazy = false) {
       const onImageReady = () => {
         pendingUnloadedImages.delete(el);
         if (!el.isConnected) return;
+        if (el.dataset && (el.dataset.fvfOriginalSrc !== undefined || el.dataset.fvfSwappingSrc === '1')) return;
         const curNw = el.naturalWidth || 0;
         const curNh = el.naturalHeight || 0;
         if (curNw === 0 || curNh === 0) return;
@@ -1892,19 +2172,21 @@ function processImageElement(el, isLazy = false) {
   trackElement(src, el);
   const rawAttrSrc = (el.getAttribute && el.getAttribute('src')) || '';
   if (rawAttrSrc && rawAttrSrc !== src) {
-    trackElement(rawAttrSrc, el);
+    trackElement(rawAttrSrc, el, true);
   }
   const canonicalKey = extractCanonicalResponsiveImageKey(src);
   if (canonicalKey) {
-    trackElement(canonicalKey, el);
+    trackElement(canonicalKey, el, true);
   }
 
   if (itemResults.has(src)) {
+    trackElement(src, el);
     seenImageUrls.add(src);
     applyStylesForItem(src);
     return null;
   }
   if (canonicalKey && itemResults.has(canonicalKey)) {
+    trackElement(src, el);
     seenImageUrls.add(src);
     itemResults.set(src, itemResults.get(canonicalKey));
     applyStylesForItem(src);
@@ -2154,42 +2436,81 @@ function applyStylesForItem(itemId) {
 
   const modality = entry.modality;
   const matched = [];
+  const enabledForModality = getEnsemblesByModality()[modality] || [];
+  const resultsMap = entry.ensembles || {};
+  let hasProvisionalDefault = false;
 
-  Object.entries(entry.ensembles || {}).forEach(([ensembleId, data]) => {
-    const cfg = getEnsembleById(ensembleId);
-    if (!cfg || cfg.enabled === false) return;
-    if (cfg.modality !== modality) return;
-    const threshold = typeof cfg.threshold === 'number' ? cfg.threshold : 0.5;
-    if (data.label !== 'uncertain' && data.score >= 0 && data.score >= threshold) {
-      let displayLabel = 'AI generated';
-      const isSingleClassifier = Array.isArray(cfg.classifiers) && cfg.classifiers.length === 1;
-      if (isSingleClassifier) {
-        const classifierId = cfg.classifiers[0];
-        const classifierDetail = data.classifiers && data.classifiers[classifierId];
-        displayLabel = (classifierDetail && classifierDetail.label) || getEnsembleDisplayLabel(cfg) || 'AI generated';
-      } else {
-        displayLabel = getEnsembleDisplayLabel(cfg) || data.displayLabel || 'AI generated';
+  enabledForModality.forEach((cfg) => {
+    const data = resultsMap[cfg.id];
+    if (data) {
+      const threshold = typeof cfg.threshold === 'number' ? cfg.threshold : 0.5;
+      if (data.label !== 'uncertain' && data.score >= 0 && data.score >= threshold) {
+        let displayLabel = 'AI generated';
+        const isSingleClassifier = Array.isArray(cfg.classifiers) && cfg.classifiers.length === 1;
+        if (isSingleClassifier) {
+          const classifierId = cfg.classifiers[0];
+          const classifierDetail = data.classifiers && data.classifiers[classifierId];
+          displayLabel = (classifierDetail && classifierDetail.label) || getEnsembleDisplayLabel(cfg) || 'AI generated';
+        } else {
+          displayLabel = getEnsembleDisplayLabel(cfg) || data.displayLabel || 'AI generated';
+        }
+        matched.push({
+          cfg,
+          score: data.score,
+          displayLabel,
+          classifiers: data.classifiers || {}
+        });
       }
+    } else if (cfg.flagByDefault === true && pendingItemIds.has(itemId)) {
+      hasProvisionalDefault = true;
       matched.push({
         cfg,
-        score: data.score,
-        displayLabel,
-        classifiers: data.classifiers || {}
+        score: 1.0,
+        displayLabel: getEnsembleDisplayLabel(cfg) || 'Blocked',
+        classifiers: {}
       });
     }
   });
 
+  const allCategoriesDone = enabledForModality.length > 0 && enabledForModality.every((cfg) => Boolean(resultsMap[cfg.id]));
+  const wantsSafeFlash =
+    allCategoriesDone &&
+    !matched.length &&
+    enabledForModality.some((cfg) => cfg.safeFlash === true) &&
+    !safeFlashedItemIds.has(itemId);
+
+  if (wantsSafeFlash) {
+    safeFlashedItemIds.add(itemId);
+  }
+
   if (modality === 'image') {
+    const repLibId = matched.length ? resolveReplacementLibraryId(matched) : '';
+    const cachedRepUrl = repLibId
+      ? requestReplacementImageAsync(itemId, repLibId, elements, () => {
+          applyStylesForItem(itemId);
+        })
+      : '';
     elements.forEach((element) => {
       const wasDetected = element.classList.contains('ai-detected');
       if (!matched.length) {
         if (wasDetected) aiDetectedImageCount = Math.max(0, aiDetectedImageCount - 1);
+        if (element.dataset) delete element.dataset.fvfPendingDefault;
         VE.clearImageStyles(element);
+        if (wantsSafeFlash) {
+          triggerSafeFlash(element, 'image');
+        }
         updateHoverHandlerAttachment();
         return;
       }
 
-      VE.applyImageMatchedStyles(element, matched, settings);
+      if (element.dataset) {
+        if (hasProvisionalDefault) {
+          element.dataset.fvfPendingDefault = '1';
+        } else {
+          delete element.dataset.fvfPendingDefault;
+        }
+      }
+      VE.applyImageMatchedStyles(element, matched, settings, { replacementDataUrl: cachedRepUrl });
       if (!wasDetected) aiDetectedImageCount += 1;
       updateHoverHandlerAttachment();
     });
@@ -2199,10 +2520,21 @@ function applyStylesForItem(itemId) {
   if (modality === 'text') {
     elements.forEach((element) => {
       if (!matched.length) {
+        if (element.dataset) delete element.dataset.fvfPendingDefault;
         VE.clearTextStyles(element);
+        if (wantsSafeFlash) {
+          triggerSafeFlash(element, 'text');
+        }
         return;
       }
 
+      if (element.dataset) {
+        if (hasProvisionalDefault) {
+          element.dataset.fvfPendingDefault = '1';
+        } else {
+          delete element.dataset.fvfPendingDefault;
+        }
+      }
       VE.applyTextMatchedStyles(element, matched, settings, {
         onMouseLeave: () => applyStylesForItem(itemId)
       });
@@ -2246,20 +2578,29 @@ function applyResultChunk(response) {
     if (respCanonKey) {
       itemResults.set(respCanonKey, entry);
     }
-    pendingItemIds.delete(result.id);
-    if (hoverPriorityItemId === result.id) {
-      if (hoverPriorityTimer) {
-        clearTimeout(hoverPriorityTimer);
-        hoverPriorityTimer = null;
+    const enabledForResultMod = getEnsemblesByModality()[entry.modality] || [];
+    const allFinishedForMod =
+      !enabledForResultMod.length || enabledForResultMod.every((cfg) => Boolean(entry.ensembles[cfg.id]));
+    if (allFinishedForMod) {
+      pendingItemIds.delete(result.id);
+      if (hoverPriorityItemId === result.id) {
+        if (hoverPriorityTimer) {
+          clearTimeout(hoverPriorityTimer);
+          hoverPriorityTimer = null;
+        }
+        hoverPriorityItemId = null;
       }
-      hoverPriorityItemId = null;
-    }
-    if (hoverPrioritySentId === result.id) {
-      hoverPrioritySentId = null;
+      if (hoverPrioritySentId === result.id) {
+        hoverPrioritySentId = null;
+      }
+
+      // Unobserve once classified
+      getElementsForItem(result.id).forEach((el) => unobserveImage(el));
     }
 
-    // Unobserve once classified
-    getElementsForItem(result.id).forEach((el) => unobserveImage(el));
+    if (response.replacementIncoming && response.replacementLibraryId && entry.modality === 'image') {
+      markReplacementPushIncoming(result.id, response.replacementLibraryId);
+    }
 
     const elements = getElementsForItem(result.id);
     if (elements.some((el) => el && el.isConnected) || result.modality === 'image') {
@@ -2708,7 +3049,17 @@ const ALLOWED_ONBOARDING_ACTIONS = new Set([
   'BELLOWS_GET_STATUS',
   'BELLOWS_STOP_TRAINING',
   'BELLOWS_CLEANUP_STORAGE',
-  'BELLOWS_FINALIZE_CATEGORY'
+  'BELLOWS_FINALIZE_CATEGORY',
+  'LIST_IMAGE_LIBRARIES',
+  'INSTALL_IMAGE_LIBRARY',
+  'UNINSTALL_IMAGE_LIBRARY',
+  'PICK_IMAGE_LIBRARY_FOLDER',
+  'ADD_CUSTOM_IMAGE_LIBRARY',
+  'GET_SYSTEM_STORAGE_INFO',
+  'GET_IMAGE_LIBRARY_ITEMS',
+  'GET_IMAGE_LIBRARY_ITEM_FULL',
+  'GET_DISABLED_IMAGE_LIBRARY_ITEMS',
+  'SET_IMAGE_LIBRARY_ITEM_DISABLED'
 ]);
 
 window.addEventListener('message', (event) => {
@@ -3108,6 +3459,27 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
       return false;
     }
 
+    // Immediate replacement image pushed right behind a matched `classifyItemResult`
+    if (message.type === 'CLASSIFY_REPLACEMENT_IMAGE') {
+      if (!settings.enabled) return false;
+      const payload = message.payload;
+      if (!payload || (payload.pageId && payload.pageId !== currentPageId)) {
+        return false;
+      }
+      const libId = typeof payload.libraryId === 'string' ? payload.libraryId.trim() : '';
+      const itemId = payload.itemId || '';
+      if (libId && itemId) {
+        const cacheKey = `${libId}|${itemId}`;
+        clearReplacementPushTimer(cacheKey);
+        replacementImageInFlight.delete(cacheKey);
+        if (payload.ok && payload.dataUrl && !replacementImageCache.has(cacheKey)) {
+          replacementImageCache.set(cacheKey, payload.dataUrl);
+          applyStylesForItem(itemId);
+        }
+      }
+      return false;
+    }
+
     if (message.type === 'RECLASSIFY_ALL') {
       reloadSettingsAndRescan();
       if (typeof sendResponse === 'function') sendResponse({ success: true });
@@ -3129,7 +3501,24 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
     }
 
     if (message.type === 'CANCEL_ALL_CLASSIFICATIONS') {
+      const cancelledIds = Array.from(pendingItemIds);
       pendingItemIds.clear();
+      cancelledIds.forEach((cid) => {
+        if (itemResults.has(cid)) {
+          applyStylesForItem(cid);
+        } else {
+          getElementsForItem(cid).forEach((el) => {
+            if (el && el.isConnected && el.dataset && el.dataset.fvfPendingDefault === '1') {
+              delete el.dataset.fvfPendingDefault;
+              if (el.tagName && el.tagName.toLowerCase() === 'img') {
+                VE.clearImageStyles(el);
+              } else {
+                VE.clearTextStyles(el);
+              }
+            }
+          });
+        }
+      });
       clearHoverPriority();
       updateHoverHandlerAttachment();
 
@@ -3808,6 +4197,13 @@ function resetState() {
   seenImageUrls.clear();
   itemResults.clear();
   pendingItemIds.clear();
+  safeFlashedItemIds.clear();
+  replacementImageCache.clear();
+  replacementImageInFlight.clear();
+  for (const timer of replacementPushTimers.values()) {
+    clearTimeout(timer);
+  }
+  replacementPushTimers.clear();
   aiDetectedImageCount = 0;
   currentHoverEl = null;
   lastContextMenuState = null;
@@ -4007,7 +4403,10 @@ async function openCommunityReportModal(srcUrl) {
   if (existing) existing.remove();
 
   const imgEl = findReportTargetImageElement(srcUrl);
-  const resolvedSrc = srcUrl || (imgEl && (imgEl.currentSrc || imgEl.src)) || '';
+  const origForReplaced = imgEl && imgEl.dataset && imgEl.dataset.fvfShowingReplacement === '1'
+    ? (imgEl.dataset.fvfOriginalSrc || '')
+    : '';
+  const resolvedSrc = origForReplaced || srcUrl || (imgEl && (imgEl.dataset?.fvfOriginalSrc || imgEl.currentSrc || imgEl.src)) || '';
   const summary = extractImageClassificationSummary(imgEl, resolvedSrc);
 
   const backdrop = document.createElement('div');

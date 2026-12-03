@@ -11,7 +11,8 @@
   }
 
   function buildDefaultEnsembles(settings = {}) {
-    const borderColor = settings.borderColor || '#FF0064';
+    const imageColor = settings.borderColor || '#FF2E54';
+    const textColor = '#38BDF8';
     return [
       {
         id: 'auto_image_fvf_heimdall04_b',
@@ -19,6 +20,7 @@
         modality: 'image',
         enabled: true,
         threshold: settings.imageAiThreshold ?? 0.75,
+        priority: 5,
         classifiers: ['fvf_heimdall04_b'],
         weights: null,
         styles: {
@@ -27,73 +29,7 @@
             blurAmount: settings.blurAmount ?? 3,
             applyBorder: false,
             borderMultiplier: settings.borderMultiplier ?? 1,
-            borderColor: '#FF0055',
-            applyBadge: true,
-            blurMode: 'hover',
-            borderMode: 'off',
-            badgeMode: 'always'
-          }
-        }
-      },
-      {
-        id: 'auto_image_fvf_heimdall04',
-        name: 'AI generated',
-        modality: 'image',
-        enabled: false,
-        threshold: settings.imageAiThreshold ?? 0.75,
-        classifiers: ['fvf_heimdall04'],
-        weights: null,
-        styles: {
-          image: {
-            applyBlur: true,
-            blurAmount: settings.blurAmount ?? 3,
-            applyBorder: false,
-            borderMultiplier: settings.borderMultiplier ?? 1,
-            borderColor: '#FF1744',
-            applyBadge: true,
-            blurMode: 'hover',
-            borderMode: 'off',
-            badgeMode: 'always'
-          }
-        }
-      },
-      {
-        id: 'ai_images_03',
-        name: 'AI generated',
-        modality: 'image',
-        enabled: false,
-        threshold: settings.imageAiThreshold ?? 0.75,
-        classifiers: ['fvf_heimdall03'],
-        weights: null,
-        styles: {
-          image: {
-            applyBlur: true,
-            blurAmount: settings.blurAmount ?? 3,
-            applyBorder: false,
-            borderMultiplier: settings.borderMultiplier ?? 1,
-            borderColor,
-            applyBadge: true,
-            blurMode: 'hover',
-            borderMode: 'off',
-            badgeMode: 'always'
-          }
-        }
-      },
-      {
-        id: 'ai_images_02',
-        name: 'AI generated',
-        modality: 'image',
-        enabled: false,
-        threshold: settings.imageAiThreshold ?? 0.75,
-        classifiers: ['fvf_heimdall02'],
-        weights: null,
-        styles: {
-          image: {
-            applyBlur: true,
-            blurAmount: settings.blurAmount ?? 3,
-            applyBorder: false,
-            borderMultiplier: settings.borderMultiplier ?? 1,
-            borderColor: '#FF4D1C',
+            borderColor: imageColor,
             applyBadge: true,
             blurMode: 'hover',
             borderMode: 'off',
@@ -107,6 +43,7 @@
         modality: 'text',
         enabled: true,
         threshold: settings.textAiThreshold ?? 0.75,
+        priority: 5,
         classifiers: ['fvf_mimir_02'],
         weights: null,
         styles: {
@@ -114,9 +51,9 @@
             applyBlur: true,
             blurAmount: settings.textBlurAmount ?? 2,
             applyStrikethrough: settings.textStrikethroughEnabled ?? true,
-            strikethroughColor: borderColor,
+            strikethroughColor: textColor,
             applyUnderline: false,
-            underlineColor: borderColor,
+            underlineColor: textColor,
             applyHighlight: false,
             highlightColor: '#fff3a1'
           }

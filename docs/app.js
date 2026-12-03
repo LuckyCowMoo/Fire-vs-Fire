@@ -230,6 +230,11 @@ window.addEventListener('message', (event) => {
     return;
   }
 
+  if (data.type === 'IMAGE_LIBRARY_PROGRESS' && data.payload) {
+    handleImageLibraryProgressEvent(data.payload);
+    return;
+  }
+
   if (data.requestId && pendingBridgeCalls.has(data.requestId)) {
     const { resolve, timer } = pendingBridgeCalls.get(data.requestId);
     clearTimeout(timer);
@@ -243,6 +248,8 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
     ext.runtime.onMessage.addListener((msg) => {
       if (msg && msg.type === 'ONBOARDING_DOWNLOAD_PROGRESS' && msg.payload) {
         handleDownloadProgressEvent(msg.payload);
+      } else if (msg && msg.type === 'IMAGE_LIBRARY_PROGRESS' && msg.payload) {
+        handleImageLibraryProgressEvent(msg.payload);
       }
     });
   } catch (_) {}
@@ -986,6 +993,7 @@ async function downloadSingleModel(modelId, { forceDownload = false } = {}) {
       setTimeout(() => {
         renderModalityQuadrants();
       }, 700);
+      loadSystemStorageInfo().catch(() => {});
     } else {
       const errMsg = res?.error || 'Download failed';
       console.error(`[Download Error for ${modelId}]`, errMsg);
@@ -1090,6 +1098,7 @@ async function uninstallSingleModel(modelId) {
       }).catch(() => {});
 
       renderModalityQuadrants();
+      loadSystemStorageInfo().catch(() => {});
     } else {
       const errMsg = res?.error || 'Uninstall failed';
       alert(`Could not uninstall: ${errMsg}`);
@@ -1160,6 +1169,8 @@ function goToScreen(stepNumber) {
       renderModalityQuadrants();
     }
     loadOfficialModelsCatalog(true).catch(() => {});
+    loadImageLibraries().catch(() => {});
+    loadSystemStorageInfo().catch(() => {});
   }
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1307,6 +1318,10 @@ function init() {
 
   // Screen 2 buttons
   document.getElementById('back-to-step1-btn')?.addEventListener('click', () => goToScreen(1));
+  document.getElementById('refresh-storage-btn')?.addEventListener('click', () => {
+    loadImageLibraries().catch(() => {});
+    loadSystemStorageInfo().catch(() => {});
+  });
   document.getElementById('open-bellows-hub-btn')?.addEventListener('click', async () => {
     const res = await sendBridgeMessage('OPEN_BELLOWS', {}, 4000).catch(() => null);
     if (!res || res.ok === false) {
@@ -1372,6 +1387,320 @@ function init() {
   // Immediate check on startup: load catalog and verify host connection without delay
   loadOfficialModelsCatalog(true).catch(() => {});
   checkBridgeAndNativeStatus().catch(() => {});
+  loadImageLibraries().catch(() => {});
+  loadSystemStorageInfo().catch(() => {});
+}
+
+// ============================================================================
+// SCREEN 2: IMAGE LIBRARIES & VERSION / STORAGE TELEMETRY PANELS
+// ============================================================================
+
+let imageLibrariesCache = [];
+const activeLibraryInstalls = new Set();
+
+function formatBytesHuman(bytes) {
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num < 0) return '-';
+  if (num < 1024) return `${num} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+  if (num < 1024 * 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(num / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function setImageLibraryStatusText(text, isError = false) {
+  const statusEl = document.getElementById('image-libraries-status');
+  if (!statusEl) return;
+  statusEl.textContent = text || '';
+  statusEl.hidden = !text;
+  statusEl.classList.toggle('is-error', Boolean(isError));
+}
+
+function handleImageLibraryProgressEvent(payload) {
+  if (!payload || !payload.libraryId) return;
+  const libId = payload.libraryId;
+  const wrap = document.getElementById(`lib-progress-wrap-${libId}`);
+  const fill = document.getElementById(`lib-progress-fill-${libId}`);
+  const text = document.getElementById(`lib-progress-text-${libId}`);
+  if (wrap) wrap.hidden = false;
+  if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(payload.percent) || 0))}%`;
+  if (text) text.textContent = payload.status || `${payload.percent || 0}%`;
+}
+
+function renderImageLibraries() {
+  const listEl = document.getElementById('image-libraries-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  if (!imageLibrariesCache.length) {
+    const empty = document.createElement('div');
+    empty.className = 'image-library-loading';
+    empty.textContent = nativeHostConnected
+      ? 'No image libraries available.'
+      : 'Connect the Native Host to manage replacement image libraries.';
+    listEl.appendChild(empty);
+  } else {
+    imageLibrariesCache.forEach((lib) => {
+      const row = document.createElement('div');
+      row.className = 'image-library-row';
+      row.dataset.libraryId = lib.id;
+
+      const top = document.createElement('div');
+      top.className = 'image-library-top';
+
+      const meta = document.createElement('div');
+      meta.className = 'image-library-meta';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'image-library-name';
+      nameEl.textContent = lib.name || lib.id;
+      const descEl = document.createElement('div');
+      descEl.className = 'image-library-desc';
+      descEl.textContent = lib.description || '';
+      meta.appendChild(nameEl);
+      meta.appendChild(descEl);
+
+      const statsEl = document.createElement('div');
+      statsEl.className = 'image-library-stats';
+      const disabledNote = (lib.disabled_count || 0) > 0 ? `, ${lib.disabled_count} disabled` : '';
+      if (lib.kind === 'custom') {
+        statsEl.textContent = lib.folder_exists === false
+          ? 'Folder not found on disk'
+          : `Ready - ${lib.image_count || 0} images${disabledNote}`;
+      } else if (lib.installed) {
+        statsEl.textContent = `Installed - ${lib.image_count || 0} images (${formatBytesHuman(lib.disk_bytes || 0)}${disabledNote})`;
+      } else {
+        statsEl.textContent = `Not installed (${lib.source || 'Public domain'})`;
+      }
+      meta.appendChild(statsEl);
+      top.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'image-library-actions';
+      const isBusy = activeLibraryInstalls.has(lib.id);
+
+      const openGallery = () => {
+        window.location.href = `./gallery.html?libraryId=${encodeURIComponent(lib.id)}`;
+      };
+
+      if (lib.kind === 'custom') {
+        if (lib.folder_exists !== false && (lib.image_count || 0) > 0) {
+          const galBtn = document.createElement('button');
+          galBtn.type = 'button';
+          galBtn.className = 'btn-fire image-library-btn';
+          galBtn.textContent = 'Gallery';
+          galBtn.disabled = isBusy;
+          galBtn.addEventListener('click', openGallery);
+          actions.appendChild(galBtn);
+        }
+        const remBtn = document.createElement('button');
+        remBtn.type = 'button';
+        remBtn.className = 'btn-ember-outline image-library-btn';
+        remBtn.textContent = 'Remove';
+        remBtn.disabled = isBusy;
+        remBtn.addEventListener('click', () => uninstallImageLibrary(lib.id));
+        actions.appendChild(remBtn);
+      } else if (lib.installed) {
+        const galBtn = document.createElement('button');
+        galBtn.type = 'button';
+        galBtn.className = 'btn-fire image-library-btn';
+        galBtn.textContent = 'Gallery';
+        galBtn.disabled = isBusy;
+        galBtn.addEventListener('click', openGallery);
+        actions.appendChild(galBtn);
+
+        const unBtn = document.createElement('button');
+        unBtn.type = 'button';
+        unBtn.className = 'btn-ember-outline image-library-btn';
+        unBtn.textContent = 'Uninstall';
+        unBtn.disabled = isBusy;
+        unBtn.addEventListener('click', () => uninstallImageLibrary(lib.id));
+        actions.appendChild(unBtn);
+      } else {
+        const instBtn = document.createElement('button');
+        instBtn.type = 'button';
+        instBtn.className = 'btn-fire image-library-btn';
+        instBtn.textContent = isBusy ? 'Installing...' : 'Install';
+        instBtn.disabled = isBusy;
+        instBtn.addEventListener('click', () => installImageLibrary(lib.id));
+        actions.appendChild(instBtn);
+      }
+      top.appendChild(actions);
+      row.appendChild(top);
+
+      const progWrap = document.createElement('div');
+      progWrap.className = 'image-library-progress';
+      progWrap.id = `lib-progress-wrap-${lib.id}`;
+      progWrap.hidden = !isBusy;
+      const progBar = document.createElement('div');
+      progBar.className = 'image-library-progress-bar';
+      const progFill = document.createElement('div');
+      progFill.className = 'image-library-progress-fill';
+      progFill.id = `lib-progress-fill-${lib.id}`;
+      progBar.appendChild(progFill);
+      const progText = document.createElement('div');
+      progText.className = 'image-library-progress-text';
+      progText.id = `lib-progress-text-${lib.id}`;
+      progWrap.appendChild(progBar);
+      progWrap.appendChild(progText);
+      row.appendChild(progWrap);
+
+      listEl.appendChild(row);
+    });
+  }
+
+  const addTile = document.createElement('button');
+  addTile.type = 'button';
+  addTile.id = 'add-custom-library-btn';
+  addTile.className = 'image-library-add-tile';
+  const addMeta = document.createElement('div');
+  addMeta.className = 'image-library-meta';
+  const addName = document.createElement('div');
+  addName.className = 'image-library-name';
+  addName.textContent = '+ Add Local Folder';
+  const addDesc = document.createElement('div');
+  addDesc.className = 'image-library-desc';
+  addDesc.textContent = 'Choose a folder of your own images on this computer.';
+  addMeta.appendChild(addName);
+  addMeta.appendChild(addDesc);
+  const addCta = document.createElement('span');
+  addCta.className = 'image-library-add-cta';
+  addCta.textContent = 'Browse Folder';
+  addTile.appendChild(addMeta);
+  addTile.appendChild(addCta);
+  addTile.addEventListener('click', () => {
+    addCustomLibraryFolder().catch(() => {});
+  });
+  listEl.appendChild(addTile);
+}
+
+async function loadImageLibraries() {
+  try {
+    const res = await sendBridgeMessage('LIST_IMAGE_LIBRARIES', {}, 10000);
+    if (res && res.ok && Array.isArray(res.libraries)) {
+      imageLibrariesCache = res.libraries;
+      setImageLibraryStatusText('');
+      renderImageLibraries();
+    } else {
+      renderImageLibraries();
+    }
+  } catch (_) {
+    renderImageLibraries();
+  }
+}
+
+async function installImageLibrary(libId) {
+  if (activeLibraryInstalls.has(libId)) return;
+  activeLibraryInstalls.add(libId);
+  setImageLibraryStatusText('');
+  renderImageLibraries();
+  handleImageLibraryProgressEvent({ libraryId: libId, percent: 5, status: 'Starting download...' });
+
+  try {
+    const res = await sendBridgeMessage('INSTALL_IMAGE_LIBRARY', { libraryId: libId }, 300000);
+    activeLibraryInstalls.delete(libId);
+    if (res && res.ok) {
+      await loadImageLibraries();
+      await loadSystemStorageInfo();
+    } else {
+      setImageLibraryStatusText(res?.error || 'Failed to install image library.', true);
+      renderImageLibraries();
+    }
+  } catch (err) {
+    activeLibraryInstalls.delete(libId);
+    setImageLibraryStatusText(err?.message || 'Failed to install image library.', true);
+    renderImageLibraries();
+  }
+}
+
+async function uninstallImageLibrary(libId) {
+  setImageLibraryStatusText('');
+  try {
+    const res = await sendBridgeMessage('UNINSTALL_IMAGE_LIBRARY', { libraryId: libId }, 15000);
+    if (res && res.ok) {
+      await loadImageLibraries();
+      await loadSystemStorageInfo();
+    } else {
+      setImageLibraryStatusText(res?.error || 'Failed to remove image library.', true);
+    }
+  } catch (err) {
+    setImageLibraryStatusText(err?.message || 'Failed to remove image library.', true);
+  }
+}
+
+async function addCustomLibraryFolder() {
+  const btn = document.getElementById('add-custom-library-btn');
+  if (btn) btn.disabled = true;
+  setImageLibraryStatusText('Select a folder in the OS dialog...');
+  try {
+    const res = await sendBridgeMessage('PICK_IMAGE_LIBRARY_FOLDER', {}, 185000);
+    if (res && res.ok) {
+      setImageLibraryStatusText('');
+      await loadImageLibraries();
+      await loadSystemStorageInfo();
+    } else if (res && res.cancelled) {
+      setImageLibraryStatusText('');
+    } else {
+      setImageLibraryStatusText(res?.error || 'Could not add local folder.', true);
+    }
+  } catch (err) {
+    setImageLibraryStatusText(err?.message || 'Could not add local folder.', true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadSystemStorageInfo() {
+  const extVerEl = document.getElementById('sys-ext-version');
+  const hostVerEl = document.getElementById('sys-host-version');
+  const bellowsEl = document.getElementById('sys-bellows-status');
+  const totalEl = document.getElementById('sys-storage-total');
+  const modelsEl = document.getElementById('sys-storage-models');
+  const libsEl = document.getElementById('sys-storage-libraries');
+  const bellowsBytesEl = document.getElementById('sys-storage-bellows');
+  const runtimeEl = document.getElementById('sys-storage-runtime');
+
+  let manifestVer = '';
+  try {
+    manifestVer = ext?.runtime?.getManifest?.()?.version || '';
+  } catch (_) {}
+
+  try {
+    const res = await sendBridgeMessage('GET_SYSTEM_STORAGE_INFO', {}, 20000);
+    const extVer = (res && res.extensionVersion) || manifestVer;
+    if (extVerEl) extVerEl.textContent = extVer ? `v${extVer}` : '-';
+
+    if (res && res.connected && res.ok) {
+      if (hostVerEl) {
+        hostVerEl.textContent = res.hostVersion ? `v${res.hostVersion}` : 'Connected';
+        hostVerEl.className = 'sys-info-value is-ok';
+      }
+      if (bellowsEl) {
+        bellowsEl.textContent = res.bellowsInstalled ? 'Installed' : 'Not installed';
+        bellowsEl.className = res.bellowsInstalled ? 'sys-info-value is-ok' : 'sys-info-value is-muted';
+      }
+      const st = res.storage || {};
+      if (totalEl) totalEl.textContent = formatBytesHuman(st.totalBytes);
+      if (modelsEl) modelsEl.textContent = formatBytesHuman(st.modelsBytes);
+      if (libsEl) libsEl.textContent = formatBytesHuman(st.librariesBytes);
+      if (bellowsBytesEl) bellowsBytesEl.textContent = formatBytesHuman(st.bellowsBytes);
+      if (runtimeEl) runtimeEl.textContent = formatBytesHuman(st.runtimeBytes);
+    } else {
+      if (hostVerEl) {
+        hostVerEl.textContent = 'Not connected';
+        hostVerEl.className = 'sys-info-value is-muted';
+      }
+      if (bellowsEl) {
+        bellowsEl.textContent = 'Unavailable';
+        bellowsEl.className = 'sys-info-value is-muted';
+      }
+      if (totalEl) totalEl.textContent = '-';
+      if (modelsEl) modelsEl.textContent = '-';
+      if (libsEl) libsEl.textContent = '-';
+      if (bellowsBytesEl) bellowsBytesEl.textContent = '-';
+      if (runtimeEl) runtimeEl.textContent = '-';
+    }
+  } catch (_) {
+    if (extVerEl) extVerEl.textContent = manifestVer ? `v${manifestVer}` : '-';
+  }
 }
 
 // Immediate execution if DOM is ready, or on DOMContentLoaded

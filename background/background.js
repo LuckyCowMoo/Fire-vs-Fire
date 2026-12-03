@@ -14,6 +14,202 @@ const SOURCE_ID = 'browser-' + Math.random().toString(16).slice(2, 10) + '-' + D
 // Safe packet chunk size (450 KB) so individual messages stay well under Firefox/Chrome's 1 MB Native Messaging limit
 const MAX_PACKET_CHUNK_CHARS = 450 * 1024;
 
+// In-memory replacement image pool cache per library (keyed by libraryId) for instant (<1ms) image swaps
+// Format: libraryId -> { images: Array<{ imageKey, dataUrl, width, height, aspect }>, totalCount: number }
+const libraryBatchCache = new Map();
+const libraryBatchInflight = new Map();
+// Per-page used replacement keys ("${pageSessionId}|${libraryId}" -> Set<string>) so no image repeats on one page unless exhausted
+const pageUsedImageKeys = new Map();
+const MAX_RAM_POOL_IMAGES = 90;
+const MAX_PAGE_USED_SESSIONS = 60;
+
+function getPageUsedSet(pageSessionId, libraryId) {
+  const key = `${pageSessionId || 'default'}|${libraryId}`;
+  let set = pageUsedImageKeys.get(key);
+  if (!set) {
+    if (pageUsedImageKeys.size >= MAX_PAGE_USED_SESSIONS) {
+      const oldestKey = pageUsedImageKeys.keys().next().value;
+      if (oldestKey) pageUsedImageKeys.delete(oldestKey);
+    }
+    set = new Set();
+    pageUsedImageKeys.set(key, set);
+  }
+  return set;
+}
+
+function clearPageUsedForSession(pageId) {
+  if (!pageId) return;
+  const prefix = `${pageId}|`;
+  for (const k of Array.from(pageUsedImageKeys.keys())) {
+    if (k.startsWith(prefix)) pageUsedImageKeys.delete(k);
+  }
+}
+
+function clearLibraryReplacementCaches(libraryId) {
+  if (!libraryId) return;
+  libraryBatchCache.delete(libraryId);
+  const suffix = `|${libraryId}`;
+  for (const k of Array.from(pageUsedImageKeys.keys())) {
+    if (k.endsWith(suffix)) pageUsedImageKeys.delete(k);
+  }
+}
+
+function normalizeAspect(aspectRatio) {
+  const val = Number(aspectRatio);
+  return Number.isFinite(val) && val >= 0.1 && val <= 10.0 ? val : 1.0;
+}
+
+function pickClosestUnusedFromPool(available, aspectRatio, seed) {
+  if (!Array.isArray(available) || available.length === 0) return null;
+  const logTarget = Math.log(normalizeAspect(aspectRatio));
+  const ranked = available
+    .map((item) => ({
+      item,
+      dist: Math.abs(Math.log(Math.max(0.1, Number(item.aspect) || 1.0)) - logTarget)
+    }))
+    .sort((a, b) => a.dist - b.dist);
+
+  const bestDist = ranked[0].dist;
+  // Keep tight aspect-ratio matching: only randomize among very close aspect ties within +0.08 log-ratio
+  const tieBand = ranked.filter((r) => r.dist <= bestDist + 0.08).slice(0, 4);
+  const candidates = tieBand.length ? tieBand : [ranked[0]];
+  let idx = 0;
+  if (seed && candidates.length > 1) {
+    const str = String(seed);
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i += 1) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    idx = (h >>> 0) % candidates.length;
+  } else if (candidates.length > 1) {
+    idx = Math.floor(Math.random() * candidates.length);
+  }
+  return candidates[idx];
+}
+
+function formatReplacementResult(chosen, libraryId) {
+  return {
+    ok: true,
+    libraryId,
+    imageKey: chosen.imageKey || '',
+    dataUrl: chosen.dataUrl,
+    width: chosen.width || 0,
+    height: chosen.height || 0,
+    aspect: chosen.aspect || 1.0
+  };
+}
+
+function fetchLibraryBatchIntoCache(libraryId, count = 6, targetAspect = null, excludeKeys = []) {
+  if (!libraryId) return Promise.resolve({ addedCount: 0, remainingCount: 0, totalCount: 0, exhausted: true });
+  if (libraryBatchInflight.has(libraryId)) {
+    return libraryBatchInflight.get(libraryId);
+  }
+  const msg = { type: 'getReplacementImagesBatch', version: 2, libraryId, count };
+  if (Array.isArray(excludeKeys) && excludeKeys.length > 0) {
+    msg.excludeKeys = excludeKeys;
+  }
+  if (typeof targetAspect === 'number' && Number.isFinite(targetAspect)) {
+    msg.targetAspect = targetAspect;
+  }
+
+  const promise = sendToNative(msg, { timeoutMs: 20000 })
+    .then((res) => {
+      const entry = libraryBatchCache.get(libraryId) || { images: [], totalCount: 0 };
+      let addedCount = 0;
+      if (res && res.ok) {
+        if (typeof res.totalCount === 'number' && res.totalCount > 0) {
+          entry.totalCount = res.totalCount;
+        }
+        const existingKeys = new Set(entry.images.map((it) => it.imageKey || it.dataUrl));
+        const incoming = Array.isArray(res.images) ? res.images : [];
+        for (const img of incoming) {
+          const k = img && (img.imageKey || img.dataUrl);
+          if (img && img.dataUrl && k && !existingKeys.has(k)) {
+            existingKeys.add(k);
+            entry.images.push(img);
+            addedCount += 1;
+          }
+        }
+        // Keep cache bounded by evicting oldest entries only when exceeding MAX_RAM_POOL_IMAGES
+        if (entry.images.length > MAX_RAM_POOL_IMAGES) {
+          entry.images = entry.images.slice(entry.images.length - MAX_RAM_POOL_IMAGES);
+        }
+        libraryBatchCache.set(libraryId, entry);
+        return {
+          addedCount,
+          remainingCount: typeof res.remainingCount === 'number' ? res.remainingCount : 0,
+          totalCount: entry.totalCount,
+          exhausted: Boolean(res.exhausted)
+        };
+      }
+      return { addedCount: 0, remainingCount: 0, totalCount: entry.totalCount, exhausted: false };
+    })
+    .catch(() => ({ addedCount: 0, remainingCount: 0, totalCount: 0, exhausted: false }))
+    .finally(() => {
+      libraryBatchInflight.delete(libraryId);
+    });
+
+  libraryBatchInflight.set(libraryId, promise);
+  return promise;
+}
+
+async function getCachedReplacementImage(libraryId, aspectRatio, seed, pageSessionId) {
+  if (!libraryId) {
+    return { ok: false, error: 'Missing libraryId' };
+  }
+  const usedSet = getPageUsedSet(pageSessionId, libraryId);
+  const entry = libraryBatchCache.get(libraryId);
+  const pool = entry ? entry.images : [];
+  const totalCount = entry ? entry.totalCount : 0;
+  let available = pool.filter((img) => {
+    const k = img && (img.imageKey || img.dataUrl);
+    return Boolean(k && !usedSet.has(k));
+  });
+
+  if (available.length > 0) {
+    const match = pickClosestUnusedFromPool(available, aspectRatio, seed);
+    const canFindBetterOnDisk =
+      match.dist > 0.35 &&
+      (totalCount === 0 || (usedSet.size + available.length) < totalCount);
+    if (!canFindBetterOnDisk) {
+      const chosenKey = match.item.imageKey || match.item.dataUrl;
+      usedSet.add(chosenKey);
+      if (available.length <= 3 && !libraryBatchInflight.has(libraryId) && (totalCount === 0 || (usedSet.size + available.length - 1) < totalCount)) {
+        const poolKeys = pool.map((img) => img && (img.imageKey || img.dataUrl)).filter(Boolean);
+        fetchLibraryBatchIntoCache(libraryId, 6, normalizeAspect(aspectRatio), Array.from(new Set([...usedSet, ...poolKeys]))).catch(() => {});
+      }
+      return formatReplacementResult(match.item, libraryId);
+    }
+  }
+
+  // Stream a single best-fit replacement image immediately instead of blocking on a 10-image batch transfer
+  const singleRes = await sendToNative(
+    {
+      type: 'getReplacementImage',
+      version: 2,
+      libraryId,
+      aspectRatio,
+      seed,
+      pageSessionId,
+      excludeKeys: Array.from(usedSet)
+    },
+    { timeoutMs: 15000 }
+  );
+  if (singleRes && singleRes.ok && (singleRes.imageKey || singleRes.dataUrl)) {
+    if (singleRes.exhausted) usedSet.clear();
+    usedSet.add(singleRes.imageKey || singleRes.dataUrl);
+    return singleRes;
+  }
+
+  if (available.length > 0) {
+    const match = pickClosestUnusedFromPool(available, aspectRatio, seed);
+    usedSet.add(match.item.imageKey || match.item.dataUrl);
+    return formatReplacementResult(match.item, libraryId);
+  }
+  return singleRes;
+}
+
 // Exact count of items remaining to be classified (queued + in-flight) reported by Native Host
 let activeClassifyCount = 0;
 
@@ -123,6 +319,168 @@ const pendingNativeRequests = new Map();
 // Track current URL per tabId so we can detect top-level page navigations and drop stale queued items
 const tabLastUrl = new Map();
 
+// Host-to-browser chunked response reassembly (for full-res images / gallery pages > 650 KB)
+const incomingResponsePackets = new Map();
+const RESPONSE_PACKET_TTL_MS = 60000;
+
+function cleanupExpiredResponsePackets() {
+  const now = Date.now();
+  for (const [groupId, entry] of incomingResponsePackets.entries()) {
+    if (now - entry.createdAt > RESPONSE_PACKET_TTL_MS) {
+      incomingResponsePackets.delete(groupId);
+    }
+  }
+}
+
+function reassembleNativeResponsePacket(pkt) {
+  cleanupExpiredResponsePackets();
+  const groupId = pkt && pkt.packetGroupId;
+  const totalPackets = Math.max(1, Number(pkt && pkt.totalPackets) || 1);
+  const pktIndex = Number(pkt && pkt.packetIndex);
+  const chunk = typeof pkt?.dataChunk === 'string' ? pkt.dataChunk : '';
+  if (!groupId || !Number.isInteger(pktIndex) || pktIndex < 0 || pktIndex >= totalPackets) {
+    return null;
+  }
+
+  let entry = incomingResponsePackets.get(groupId);
+  if (!entry) {
+    entry = {
+      totalPackets,
+      chunks: new Array(totalPackets),
+      receivedCount: 0,
+      createdAt: Date.now()
+    };
+    incomingResponsePackets.set(groupId, entry);
+  }
+
+  if (entry.chunks[pktIndex] === undefined) {
+    entry.chunks[pktIndex] = chunk;
+    entry.receivedCount += 1;
+  }
+
+  if (entry.receivedCount < entry.totalPackets) {
+    return null;
+  }
+
+  incomingResponsePackets.delete(groupId);
+  try {
+    return JSON.parse(entry.chunks.join(''));
+  } catch (err) {
+    console.error('[Native] Failed parsing reassembled response packet:', err);
+    return null;
+  }
+}
+
+function handleNativePortMessage(response) {
+  const resType = response && response.type;
+  if (resType === 'nativeResponsePacket') {
+    const fullResponse = reassembleNativeResponsePacket(response);
+    if (fullResponse) {
+      handleNativePortMessage(fullResponse);
+    }
+    return;
+  }
+
+  const reqId = response && response.requestId;
+
+  // Real-time queue status updates (exact item count remaining)
+  if (resType === 'queueStatus') {
+    if (typeof response.remainingCount === 'number') {
+      setExactRemainingItemCount(response.remainingCount);
+    }
+    return;
+  }
+
+  // Real-time single-item classification result
+  if (resType === 'classifyItemResult') {
+    if (typeof response.remainingCount === 'number') {
+      setExactRemainingItemCount(response.remainingCount);
+    } else {
+      endClassificationActivity(1);
+    }
+
+    const targetTabId = response.tabId;
+    if (masterEnabled && targetTabId != null && ext.tabs && ext.tabs.sendMessage) {
+      ext.tabs.sendMessage(targetTabId, {
+        type: 'CLASSIFY_ITEM_RESULT',
+        payload: response
+      }).catch(() => {});
+    }
+    return;
+  }
+
+  // Real-time replacement image streamed directly behind a positive `classifyItemResult`
+  if (resType === 'classifyReplacementImage') {
+    if (response.ok && response.libraryId && (response.imageKey || response.dataUrl)) {
+      const sessionKey = response.pageId || (response.tabId != null ? `tab-${response.tabId}` : 'default');
+      getPageUsedSet(sessionKey, response.libraryId).add(response.imageKey || response.dataUrl);
+    }
+    const targetTabId = response.tabId;
+    if (masterEnabled && targetTabId != null && ext.tabs && ext.tabs.sendMessage) {
+      ext.tabs.sendMessage(targetTabId, {
+        type: 'CLASSIFY_REPLACEMENT_IMAGE',
+        payload: response
+      }).catch(() => {});
+    }
+    return;
+  }
+
+  if (resType === 'jobCancelled') {
+    const jobId = response.jobId;
+    console.log(`[Native] Job ${jobId} cancellation confirmed`);
+    if (jobId === 'ALL') {
+      setExactRemainingItemCount(0);
+    }
+    return;
+  }
+
+  if (resType === 'downloadProgress' || resType === 'imageLibraryProgress') {
+    const reqEntry = reqId ? pendingNativeRequests.get(reqId) : null;
+    if (reqEntry && typeof reqEntry.onProgress === 'function') {
+      reqEntry.onProgress(response);
+    }
+    return;
+  }
+  if (resType === 'bellowsProgress') {
+    try {
+      ext.runtime.sendMessage({ type: 'BELLOWS_PROGRESS', payload: response }).catch(() => {});
+      if (ext.tabs && ext.tabs.query) {
+        ext.tabs.query({}, (tabs) => {
+          (tabs || []).forEach((t) => {
+            if (t && t.id != null) ext.tabs.sendMessage(t.id, { type: 'BELLOWS_PROGRESS', payload: response }).catch(() => {});
+          });
+        });
+      }
+    } catch (_) {}
+    return;
+  }
+
+  if (reqId && String(reqId).startsWith('keepalive-')) {
+    return;
+  }
+
+  let matchedReqId = reqId;
+  if (!matchedReqId || !pendingNativeRequests.has(matchedReqId)) {
+    if (response && (response.type === 'pong' || response.ok)) {
+      for (const [id] of pendingNativeRequests.entries()) {
+        if (id.startsWith('req-ping-') || pendingNativeRequests.size === 1) {
+          matchedReqId = id;
+          break;
+        }
+      }
+    }
+  }
+  if (!matchedReqId || !pendingNativeRequests.has(matchedReqId)) {
+    if (response && response.type === 'pong') return;
+    console.warn('[Native] Unmatched response:', response);
+    return;
+  }
+  const { resolve, timeoutId } = pendingNativeRequests.get(matchedReqId);
+  if (timeoutId) clearTimeout(timeoutId);
+  pendingNativeRequests.delete(matchedReqId);
+  resolve(response);
+}
+
 function ensureNativePort() {
   if (nativePort) return nativePort;
 
@@ -138,97 +496,14 @@ function ensureNativePort() {
     }
   } catch (_) {}
 
-  nativePort.onMessage.addListener((response) => {
-    const resType = response && response.type;
-    const reqId = response && response.requestId;
-
-    // Real-time queue status updates (exact item count remaining)
-    if (resType === 'queueStatus') {
-      if (typeof response.remainingCount === 'number') {
-        setExactRemainingItemCount(response.remainingCount);
-      }
-      return;
-    }
-
-    // Real-time single-item classification result
-    if (resType === 'classifyItemResult') {
-      if (typeof response.remainingCount === 'number') {
-        setExactRemainingItemCount(response.remainingCount);
-      } else {
-        endClassificationActivity(1);
-      }
-
-      const targetTabId = response.tabId;
-      if (masterEnabled && targetTabId != null && ext.tabs && ext.tabs.sendMessage) {
-        ext.tabs.sendMessage(targetTabId, {
-          type: 'CLASSIFY_ITEM_RESULT',
-          payload: response
-        }).catch(() => {});
-      }
-      return;
-    }
-
-    if (resType === 'jobCancelled') {
-      const jobId = response.jobId;
-      console.log(`[Native] Job ${jobId} cancellation confirmed`);
-      if (jobId === 'ALL') {
-        setExactRemainingItemCount(0);
-      }
-      return;
-    }
-
-    if (resType === 'downloadProgress') {
-      const reqEntry = reqId ? pendingNativeRequests.get(reqId) : null;
-      if (reqEntry && typeof reqEntry.onProgress === 'function') {
-        reqEntry.onProgress(response);
-      }
-      return;
-    }
-    if (resType === 'bellowsProgress') {
-      try {
-        ext.runtime.sendMessage({ type: 'BELLOWS_PROGRESS', payload: response }).catch(() => {});
-        if (ext.tabs && ext.tabs.query) {
-          ext.tabs.query({}, (tabs) => {
-            (tabs || []).forEach((t) => {
-              if (t && t.id != null) ext.tabs.sendMessage(t.id, { type: 'BELLOWS_PROGRESS', payload: response }).catch(() => {});
-            });
-          });
-        }
-      } catch (_) {}
-      return;
-    }
-
-    if (reqId && String(reqId).startsWith('keepalive-')) {
-      return;
-    }
-
-    let matchedReqId = reqId;
-    if (!matchedReqId || !pendingNativeRequests.has(matchedReqId)) {
-      if (response && (response.type === 'pong' || response.ok)) {
-        for (const [id] of pendingNativeRequests.entries()) {
-          if (id.startsWith('req-ping-') || pendingNativeRequests.size === 1) {
-            matchedReqId = id;
-            break;
-          }
-        }
-      }
-    }
-    if (!matchedReqId || !pendingNativeRequests.has(matchedReqId)) {
-      if (response && response.type === 'pong') return;
-      console.warn('[Native] Unmatched response:', response);
-      return;
-    }
-    const { resolve, timeoutId } = pendingNativeRequests.get(matchedReqId);
-    if (timeoutId) clearTimeout(timeoutId);
-    pendingNativeRequests.delete(matchedReqId);
-    resolve(response);
-  });
+  nativePort.onMessage.addListener(handleNativePortMessage);
 
   nativePort.onDisconnect.addListener(() => {
     const err = ext.runtime.lastError;
     console.warn('[Native] Port disconnected', err);
     stopNativeKeepalive();
     nativePort = null;
+    incomingResponsePackets.clear();
     try {
       if (ext.storage && ext.storage.local) {
         ext.storage.local.set({ fvf_last_host_connected: false }).catch(() => {});
@@ -252,6 +527,7 @@ function ensureNativePort() {
 }
 
 async function restartNativeHost() {
+  incomingResponsePackets.clear();
   for (const [reqId, { reject, timeoutId }] of pendingNativeRequests) {
     if (timeoutId) clearTimeout(timeoutId);
     reject(new Error('Native host restarting'));
@@ -590,9 +866,12 @@ async function handleClassifySingleItem(message, sender) {
       dataChunk: chunk,
       timestamp: Date.now()
     };
-    // Attach full model/ensemble configuration on the first packet
+    // Attach full model/ensemble configuration and layout aspect ratio on the first packet
     if (pktIdx === 0) {
       packetMsg.model = modelConfig;
+      if (typeof message.aspectRatio === 'number' && Number.isFinite(message.aspectRatio)) {
+        packetMsg.aspectRatio = message.aspectRatio;
+      }
     }
     const sent = sendToNativeFireAndForget(packetMsg);
     if (!sent) {
@@ -998,31 +1277,34 @@ async function buildAndSaveAutoCategories(downloadedModelIds = [], customThresho
     return numB - numA;
   };
 
-  for (const mod of modalities) {
-    // Find all INSTALLED FvF models for this modality
-    const installedFvFModels = models.filter((m) => {
-      return (m.modality || 'image') === mod &&
-             installedSet.has(m.id) &&
-             m.is_ai_detector !== false;
-    });
+  const defaultModalityColors = {
+    image: '#FF2E54',
+    text: '#38BDF8',
+    video: '#A855F7',
+    audio: '#10B981'
+  };
 
-    // ONLY if a model of that modality is ACTUALLY downloaded!
-    if (installedFvFModels.length === 0) {
+  for (const mod of modalities) {
+    // Pick at most 1 category per modality (prefer newest AI detector, fallback to non-AI model)
+    const installedForMod = models.filter((m) => (m.modality || 'image') === mod && installedSet.has(m.id));
+    if (installedForMod.length === 0) {
       continue;
     }
 
-    // Sort to pick the NEWEST FvF model
-    installedFvFModels.sort(compareModelFreshness);
-    const newestModel = installedFvFModels[0];
+    const installedAi = installedForMod.filter((m) => m.is_ai_detector !== false);
+    const pool = installedAi.length > 0 ? installedAi : installedForMod;
+    pool.sort(compareModelFreshness);
+    const chosenModel = pool[0];
 
-    const borderColor = newestModel.default_color || (mod === 'image' ? '#FF1744' : '#FF6218');
+    const borderColor = defaultModalityColors[mod] || chosenModel.default_color || '#FF2E54';
     const ensemble = {
-      id: `auto_${mod}_${newestModel.id}`,
-      name: newestModel.label || (mod === 'text' ? 'AI text' : 'AI generated'),
+      id: `auto_${mod}_${chosenModel.id}`,
+      name: chosenModel.label || (mod === 'text' ? 'AI text' : (chosenModel.category_name || 'AI generated')),
       modality: mod,
       enabled: true,
-      threshold: resolveModelThreshold(newestModel),
-      classifiers: [newestModel.id],
+      threshold: resolveModelThreshold(chosenModel),
+      priority: 5,
+      classifiers: [chosenModel.id],
       weights: [1],
       styles: mod === 'text'
         ? {
@@ -1056,36 +1338,6 @@ async function buildAndSaveAutoCategories(downloadedModelIds = [], customThresho
           }
     };
     newEnsembles.push(ensemble);
-  }
-
-  // Also include custom object detectors (like ResNet 50 Spider) IF downloaded
-  const installedNonAiModels = models.filter((m) => {
-    return installedSet.has(m.id) && m.is_ai_detector === false;
-  });
-  for (const m of installedNonAiModels) {
-    const borderColor = m.default_color || '#FFB020';
-    newEnsembles.push({
-      id: `auto_image_${m.id}`,
-      name: m.label || m.category_name || m.name || 'Object Detector',
-      modality: 'image',
-      enabled: true,
-      threshold: resolveModelThreshold(m),
-      classifiers: [m.id],
-      weights: [1],
-      styles: {
-        image: {
-          applyBlur: true,
-          blurAmount: 3,
-          blurMode: 'hover',
-          applyBorder: false,
-          borderMultiplier: 1,
-          borderColor,
-          borderMode: 'off',
-          applyBadge: true,
-          badgeMode: 'always'
-        }
-      }
-    });
   }
 
   if (newEnsembles.length === 0) {
@@ -1288,6 +1540,9 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // Drop pending items from a page that unloaded or navigated away
   if (message && message.type === 'DROP_PAGE_CONTEXT') {
+    if (message.pageId) {
+      clearPageUsedForSession(message.pageId);
+    }
     const tabId = sender && sender.tab ? sender.tab.id : (message.tabId ?? null);
     sendToNativeFireAndForget({
       version: 2,
@@ -1472,6 +1727,157 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((err) => {
         sendResponse({ ok: false, modelId, error: err.message || String(err) });
       });
+    return true;
+  }
+
+  if (message && message.type === 'LIST_IMAGE_LIBRARIES') {
+    sendToNative({ type: 'listImageLibraries', version: 2 }, { timeoutMs: 10000 })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, libraries: [], error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'INSTALL_IMAGE_LIBRARY') {
+    const libraryId = message.libraryId;
+    clearLibraryReplacementCaches(libraryId);
+    const tabId = sender && sender.tab ? sender.tab.id : null;
+    sendToNative(
+      { type: 'installImageLibrary', version: 2, libraryId },
+      {
+        timeoutMs: 5 * 60 * 1000,
+        onProgress: (progressMsg) => {
+          if (tabId != null && ext.tabs && ext.tabs.sendMessage) {
+            ext.tabs.sendMessage(tabId, {
+              type: 'IMAGE_LIBRARY_PROGRESS',
+              payload: progressMsg
+            }).catch(() => {});
+          }
+          try {
+            ext.runtime.sendMessage({
+              type: 'IMAGE_LIBRARY_PROGRESS',
+              payload: progressMsg
+            }).catch(() => {});
+          } catch (_) {}
+        }
+      }
+    )
+      .then((res) => {
+        if (res && res.ok) clearLibraryReplacementCaches(libraryId);
+        sendResponse(res);
+      })
+      .catch((err) => sendResponse({ ok: false, libraryId, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'UNINSTALL_IMAGE_LIBRARY') {
+    const libraryId = message.libraryId;
+    clearLibraryReplacementCaches(libraryId);
+    sendToNative({ type: 'uninstallImageLibrary', version: 2, libraryId }, { timeoutMs: 15000 })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, libraryId, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'PICK_IMAGE_LIBRARY_FOLDER') {
+    sendToNative({ type: 'pickImageLibraryFolder', version: 2 }, { timeoutMs: 185000 })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'ADD_CUSTOM_IMAGE_LIBRARY') {
+    sendToNative(
+      { type: 'addCustomImageLibrary', version: 2, path: message.path, name: message.name },
+      { timeoutMs: 15000 }
+    )
+      .then((res) => {
+        if (res && res.library && res.library.id) {
+          clearLibraryReplacementCaches(res.library.id);
+        }
+        sendResponse(res);
+      })
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'GET_REPLACEMENT_IMAGE') {
+    const pageSessionId = message.pageSessionId || (sender && sender.tab ? `tab-${sender.tab.id}` : 'default');
+    getCachedReplacementImage(message.libraryId, message.aspectRatio, message.seed, pageSessionId)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'GET_IMAGE_LIBRARY_ITEMS') {
+    sendToNative(
+      {
+        type: 'getImageLibraryItems',
+        version: 2,
+        libraryId: message.libraryId,
+        offset: message.offset || 0,
+        limit: message.limit || 24,
+        filter: message.filter || 'all',
+        query: message.query || ''
+      },
+      { timeoutMs: 25000 }
+    )
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, items: [], error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'SET_IMAGE_LIBRARY_ITEM_DISABLED') {
+    const libraryId = message.libraryId;
+    clearLibraryReplacementCaches(libraryId);
+    sendToNative(
+      {
+        type: 'setImageLibraryItemDisabled',
+        version: 2,
+        libraryId,
+        imageKey: message.imageKey,
+        disabled: Boolean(message.disabled)
+      },
+      { timeoutMs: 15000 }
+    )
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'GET_IMAGE_LIBRARY_ITEM_FULL') {
+    sendToNative(
+      {
+        type: 'getImageLibraryItemFull',
+        version: 2,
+        libraryId: message.libraryId,
+        imageKey: message.imageKey
+      },
+      { timeoutMs: 25000 }
+    )
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'GET_DISABLED_IMAGE_LIBRARY_ITEMS') {
+    sendToNative(
+      {
+        type: 'getDisabledImageLibraryItems',
+        version: 2,
+        libraryId: message.libraryId
+      },
+      { timeoutMs: 15000 }
+    )
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, items: [], error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'GET_SYSTEM_STORAGE_INFO') {
+    const extensionVersion = ext.runtime.getManifest?.()?.version || '';
+    sendToNative({ type: 'getSystemStorageInfo', version: 2 }, { timeoutMs: 20000 })
+      .then((res) => sendResponse({ ...(res || { ok: true }), connected: true, extensionVersion }))
+      .catch((err) => sendResponse({ ok: true, connected: false, extensionVersion, error: err.message || String(err) }));
     return true;
   }
 

@@ -22,6 +22,7 @@ Dynamic Prioritisation & Single-Item Streaming Architecture:
 import sys
 import json
 import copy
+import heapq
 import time
 import hashlib
 import threading
@@ -78,6 +79,21 @@ from bellows_host_handlers import (
     bellows_stop_training,
     bellows_cleanup_storage,
     is_bellows_training_active,
+)
+from image_library_manager import (
+    list_image_libraries,
+    install_image_library,
+    uninstall_image_library,
+    pick_local_folder,
+    add_custom_image_library,
+    get_replacement_image,
+    get_replacement_images_batch,
+    get_image_library_items,
+    get_image_library_item_full,
+    get_disabled_image_library_items,
+    set_image_library_item_disabled,
+    clear_replacement_session,
+    get_system_storage_info,
 )
 
 # ============================================================================
@@ -261,7 +277,21 @@ class PriorityClassificationEngine:
         self._in_flight_ensemble: Optional[Dict[str, Any]] = None
         # Track current active category per priority tier (P0 -> P1 -> P2 -> P3)
         self._current_category_by_priority: Dict[int, str] = {}
+        # Asynchronous priority ingestion queue so main() never stalls on PIL decoding
+        self._ingest_lock = threading.Lock()
+        self._ingest_cond = threading.Condition(self._ingest_lock)
+        self._ingest_heap: List[Tuple[int, int, Dict[str, Any]]] = []
+        self._ingest_seq = 0
+        # Deduplicate pushed replacement images per (sourceId, pageKey, itemId, libId)
+        self._streamed_replacements: "OrderedDict[Tuple[str, str, str, str], bool]" = OrderedDict()
         self._running = True
+
+        self._ingest_thread = threading.Thread(
+            target=self._ingest_loop,
+            name="FvF-IngestWorker",
+            daemon=True,
+        )
+        self._ingest_thread.start()
 
         self._worker_thread = threading.Thread(
             target=self._worker_loop,
@@ -334,11 +364,39 @@ class PriorityClassificationEngine:
 
     def _get_remaining_count_unlocked(self) -> int:
         """
-        Return total number of subscriber items remaining (queued + in-flight).
+        Return total number of subscriber items remaining (ingesting + queued + in-flight).
         """
         queued_subs = sum(len(t.get("subscribers", [])) for t in self._pending_by_hash.values())
         inflight_subs = len(self._in_flight_task.get("subscribers", [])) if self._in_flight_task else 0
-        return queued_subs + inflight_subs
+        with self._ingest_lock:
+            ingest_cnt = len(self._ingest_heap)
+        return queued_subs + inflight_subs + ingest_cnt
+
+    def enqueue_ingest(self, item_msg: Dict[str, Any]) -> None:
+        """Queue an assembled `submitItem` off the stdin thread, decoding viewport items first."""
+        tier = 0 if item_msg.get("inViewport") else 1
+        with self._ingest_cond:
+            self._ingest_seq += 1
+            heapq.heappush(self._ingest_heap, (tier, self._ingest_seq, item_msg))
+            self._ingest_cond.notify()
+
+    def _ingest_loop(self) -> None:
+        log("[IngestWorker] Priority item ingestion thread started")
+        while self._running:
+            item_msg: Optional[Dict[str, Any]] = None
+            with self._ingest_cond:
+                while self._running and not self._ingest_heap:
+                    self._ingest_cond.wait(timeout=15.0)
+                if not self._running:
+                    break
+                if self._ingest_heap:
+                    _, _, item_msg = heapq.heappop(self._ingest_heap)
+            if item_msg is None:
+                continue
+            try:
+                self.submit_item(item_msg)
+            except Exception as exc:
+                log(f"[IngestWorker] Error submitting item: {exc}")
 
     def emit_queue_status(self) -> None:
         with self._lock:
@@ -491,7 +549,38 @@ class PriorityClassificationEngine:
                 if match_page or match_tab:
                     self._hover_by_source.pop(sid, None)
 
+            with self._ingest_lock:
+                if self._ingest_heap:
+                    kept_ingest = []
+                    for entry in self._ingest_heap:
+                        imsg = entry[2]
+                        match_page = bool(page_id and imsg.get("pageId") == page_id)
+                        match_tab = bool(
+                            tab_id is not None
+                            and imsg.get("tabId") == tab_id
+                            and (not source_id or imsg.get("sourceId") == source_id)
+                            and not page_id
+                        )
+                        if match_page or match_tab:
+                            removed_subs += 1
+                        else:
+                            kept_ingest.append(entry)
+                    if len(kept_ingest) != len(self._ingest_heap):
+                        heapq.heapify(kept_ingest)
+                        self._ingest_heap = kept_ingest
+
+            page_key = page_id or (f"tab-{tab_id}" if tab_id is not None else None)
+            if page_key:
+                for sk in list(self._streamed_replacements.keys()):
+                    if sk[1] == page_key and (not source_id or sk[0] == source_id):
+                        self._streamed_replacements.pop(sk, None)
+
             self._cond.notify_all()
+
+        if page_id:
+            clear_replacement_session(page_id)
+        elif tab_id is not None:
+            clear_replacement_session(f"tab-{tab_id}")
 
         if removed_subs > 0:
             log(f"[PriorityEngine] Dropped {removed_subs} pending item(s) for closed/navigated context (tab={tab_id}, page={page_id})")
@@ -503,9 +592,13 @@ class PriorityClassificationEngine:
             count = len(self._pending_by_hash)
             self._pending_by_hash.clear()
             self._current_category_by_priority.clear()
+            self._streamed_replacements.clear()
             if self._in_flight_task:
                 self._in_flight_task["subscribers"] = []
                 self._in_flight_task["pending_ensembles"] = []
+            with self._ingest_lock:
+                count += len(self._ingest_heap)
+                self._ingest_heap.clear()
             self._cond.notify_all()
         log(f"[PriorityEngine] Cleared all {count} queued tasks")
         self.emit_queue_status()
@@ -576,10 +669,26 @@ class PriorityClassificationEngine:
         # Decode or extract content and compute SHA-256 content hash
         decoded_input: Any = None
         decode_error: Optional[str] = None
+        aspect_ratio: float = 1.0
+        raw_aspect = item_msg.get("aspectRatio")
+        if raw_aspect is not None:
+            try:
+                val = float(raw_aspect)
+                if 0.1 <= val <= 10.0:
+                    aspect_ratio = val
+            except (TypeError, ValueError):
+                pass
         if modality == "image":
             pil_img, raw_bytes, err = decode_image_payload(raw_payload)
             decoded_input = pil_img
             decode_error = err
+            if raw_aspect is None and pil_img is not None:
+                try:
+                    w, h = pil_img.size
+                    if w > 0 and h > 0:
+                        aspect_ratio = max(0.1, min(10.0, float(w) / float(h)))
+                except Exception:
+                    pass
             content_hash = ContentCache.compute_content_hash("image", raw_bytes if raw_bytes else raw_payload, fallback_id=item_id)
         elif modality == "text":
             text_val = raw_payload if isinstance(raw_payload, str) else str(raw_payload)
@@ -609,6 +718,7 @@ class PriorityClassificationEngine:
                     "requestId": request_id,
                     "jobId": job_id,
                     "modality": modality,
+                    "aspectRatio": aspect_ratio,
                     "ensembles": ensembles,
                 },
                 ensemble_results=cached_ens_results,
@@ -638,6 +748,7 @@ class PriorityClassificationEngine:
                     "requestId": request_id,
                     "jobId": job_id,
                     "modality": modality,
+                    "aspectRatio": aspect_ratio,
                     "ensembles": ensembles,
                 },
                 ensemble_results=ready_cached_ensembles,
@@ -674,6 +785,7 @@ class PriorityClassificationEngine:
                     "requestId": request_id,
                     "jobId": job_id,
                     "modality": modality,
+                    "aspectRatio": aspect_ratio,
                     "ensembles": ensembles,
                 },
                 ensemble_results=err_results,
@@ -691,6 +803,7 @@ class PriorityClassificationEngine:
             "requestId": request_id,
             "jobId": job_id,
             "modality": modality,
+            "aspectRatio": aspect_ratio,
             "ensembles": ensembles,
             "lazyLoad": lazy_load,
         }
@@ -770,31 +883,45 @@ class PriorityClassificationEngine:
         """
         Multi-Category Priority Ladder Scheduler:
         For each content priority level (P0 -> P1 -> P2 -> P3):
-          - Categorize all content items for one category at this priority level.
-          - Then finish all content items at this priority level for all other categories.
-          - Only then move down the priority ladder to the next level.
+          - Pick the highest category priority tier (1=Highest .. 10=Lowest) pending in this tier.
+          - Categorize all content items for one category at that category priority.
+          - Only move to lower-priority categories or lower content tiers once done.
         """
         active_tasks = [t for t in self._pending_by_hash.values() if t.get("pending_ensembles")]
         if not active_tasks:
             return None
 
-        # 1. Identify highest priority tier with pending work (0=Hover, 1=Viewport, 2=Offscreen, 3=Background)
+        # 1. Identify highest content priority tier with pending work (0=Hover, 1=Viewport, 2=Offscreen, 3=Background)
         min_p = min(t.get("priority", 2) for t in active_tasks)
         tier_tasks = [t for t in active_tasks if t.get("priority", 2) == min_p]
         tier_tasks.sort(key=lambda t: t.get("seq", 0))
 
-        # 2. Check if the currently active category for this priority tier is still needed
+        # 2. Restrict to the highest pending category priority within this content tier
+        min_cat_p = min(
+            _get_ensemble_priority(e)
+            for t in tier_tasks
+            for e in t.get("pending_ensembles", [])
+        )
+
+        # 3. Reuse currently active category only if it is still pending at min_cat_p
         active_ens_id = self._current_category_by_priority.get(min_p)
         if not active_ens_id or not any(
-            any(e.get("id") == active_ens_id for e in t.get("pending_ensembles", []))
+            any(e.get("id") == active_ens_id and _get_ensemble_priority(e) == min_cat_p for e in t.get("pending_ensembles", []))
             for t in tier_tasks
         ):
-            # Select the first pending category from the oldest task in this tier
-            active_ens = tier_tasks[0]["pending_ensembles"][0]
+            chosen_ens = None
+            for t in tier_tasks:
+                for e in t.get("pending_ensembles", []):
+                    if _get_ensemble_priority(e) == min_cat_p:
+                        chosen_ens = e
+                        break
+                if chosen_ens is not None:
+                    break
+            active_ens = chosen_ens or tier_tasks[0]["pending_ensembles"][0]
             active_ens_id = active_ens.get("id") or "default"
             self._current_category_by_priority[min_p] = active_ens_id
 
-        # 3. Find the oldest task in this tier that still needs this active category
+        # 4. Find the oldest task in this tier that still needs this active category
         target_task = next(
             (t for t in tier_tasks if any(e.get("id") == active_ens_id for e in t.get("pending_ensembles", []))),
             None
@@ -962,6 +1089,103 @@ class PriorityClassificationEngine:
             if not task["pending_ensembles"]:
                 self._pending_by_hash.pop(content_hash, None)
 
+    def _reserve_replacement_library(
+        self, subscriber: Dict[str, Any], ensemble_results: List[Dict[str, Any]]
+    ) -> Optional[str]:
+        """Return and reserve the matched replacement libraryId for immediate streaming."""
+        modality = subscriber.get("modality") or "image"
+        item_id = subscriber.get("itemId")
+        if modality != "image" or not item_id:
+            return None
+
+        ensembles = subscriber.get("ensembles") or []
+        ens_by_id: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+        for idx, ens in enumerate(ensembles):
+            if isinstance(ens, dict) and ens.get("id"):
+                ens_by_id[str(ens["id"])] = (int(ens.get("order", idx)), ens)
+
+        candidates: List[Tuple[int, str]] = []
+        for er in ensemble_results:
+            if not er or er.get("label") == "uncertain":
+                continue
+            try:
+                score = float(er.get("score", -1.0))
+            except (TypeError, ValueError):
+                continue
+            if score < 0.0:
+                continue
+            eid = str(er.get("ensembleId") or "")
+            entry = ens_by_id.get(eid)
+            if not entry:
+                continue
+            order_idx, ens_cfg = entry
+            try:
+                threshold = float(ens_cfg.get("threshold", 0.5))
+            except (TypeError, ValueError):
+                threshold = 0.5
+            if score < threshold:
+                continue
+            rep_mode = str(ens_cfg.get("replaceMode") or "off").strip()
+            rep_lib = str(ens_cfg.get("replaceLibraryId") or "").strip()
+            if rep_mode != "off" and rep_lib:
+                candidates.append((order_idx, rep_lib))
+
+        if not candidates:
+            return None
+
+        candidates.sort(key=lambda pair: pair[0])
+        chosen_lib = candidates[0][1]
+        source_id = str(subscriber.get("sourceId") or "local")
+        page_key = str(
+            subscriber.get("pageId")
+            or (f"tab-{subscriber.get('tabId')}" if subscriber.get("tabId") is not None else "default")
+        )
+        stream_key = (source_id, page_key, str(item_id), chosen_lib)
+
+        with self._lock:
+            if stream_key in self._streamed_replacements:
+                return None
+            self._streamed_replacements[stream_key] = True
+            self._streamed_replacements.move_to_end(stream_key)
+            while len(self._streamed_replacements) > 2500:
+                self._streamed_replacements.popitem(last=False)
+
+        return chosen_lib
+
+    def _stream_replacement_image(self, subscriber: Dict[str, Any], lib_id: str) -> None:
+        """Encode and immediately stream one replacement image right behind `classifyItemResult`."""
+        item_id = subscriber.get("itemId")
+        page_key = str(
+            subscriber.get("pageId")
+            or (f"tab-{subscriber.get('tabId')}" if subscriber.get("tabId") is not None else "default")
+        )
+        aspect_ratio = subscriber.get("aspectRatio", 1.0)
+        try:
+            rep = get_replacement_image(lib_id, aspect_ratio, seed=item_id, page_session_id=page_key)
+        except Exception as exc:
+            rep = {"ok": False, "libraryId": lib_id, "error": f"{type(exc).__name__}: {exc}"}
+
+        msg: Dict[str, Any] = {
+            "version": 2,
+            "type": "classifyReplacementImage",
+            "sourceId": subscriber.get("sourceId") or "local",
+            "windowId": subscriber.get("windowId"),
+            "tabId": subscriber.get("tabId"),
+            "pageId": subscriber.get("pageId"),
+            "itemId": item_id,
+            "libraryId": lib_id,
+            "ok": bool(rep and rep.get("ok")),
+            "imageKey": (rep.get("imageKey") or "") if rep else "",
+            "dataUrl": (rep.get("dataUrl") or "") if rep else "",
+            "width": rep.get("width", 0) if rep else 0,
+            "height": rep.get("height", 0) if rep else 0,
+            "aspect": rep.get("aspect", 1.0) if rep else 1.0,
+            "timestamp": int(time.time() * 1000),
+        }
+        if not msg["ok"] and rep and rep.get("error"):
+            msg["error"] = rep.get("error")
+        send_message(msg)
+
     def _emit_item_results(self, subscriber: Dict[str, Any], ensemble_results: List[Dict[str, Any]]) -> None:
         item_id = subscriber.get("itemId")
         modality = subscriber.get("modality") or "image"
@@ -974,6 +1198,8 @@ class PriorityClassificationEngine:
 
         with self._lock:
             remaining = self._get_remaining_count_unlocked()
+
+        matched_rep_lib = self._reserve_replacement_library(subscriber, ensemble_results)
 
         # Emit single-item streaming result message
         results_payload = []
@@ -994,7 +1220,7 @@ class PriorityClassificationEngine:
                 res_obj["notes"] = er["notes"]
             results_payload.append(res_obj)
 
-        send_message({
+        out_msg: Dict[str, Any] = {
             "version": 2,
             "type": "classifyItemResult",
             "sourceId": source_id,
@@ -1008,18 +1234,37 @@ class PriorityClassificationEngine:
             "remainingCount": remaining,
             "results": results_payload,
             "timestamp": int(time.time() * 1000),
-        })
+        }
+        if matched_rep_lib:
+            out_msg["replacementIncoming"] = True
+            out_msg["replacementLibraryId"] = matched_rep_lib
+
+        send_message(out_msg)
+
+        if matched_rep_lib:
+            self._stream_replacement_image(subscriber, matched_rep_lib)
 
 
 # ============================================================================
 # Ensemble Normalization & Model Listing
 # ============================================================================
 
+def _get_ensemble_priority(ens: Dict[str, Any]) -> int:
+    """Return clamped category priority (1=Highest .. 10=Lowest, default 5)."""
+    try:
+        val = int(round(float(ens.get("priority", 5))))
+    except (TypeError, ValueError):
+        return 5
+    return max(1, min(10, val))
+
+
 def _normalize_ensembles(model_config: Dict[str, Any], modality: str) -> List[Dict[str, Any]]:
     ensembles_by_modality = model_config.get('ensemblesByModality')
     if isinstance(ensembles_by_modality, dict) and modality in ensembles_by_modality:
         ensembles = ensembles_by_modality.get(modality)
-        return ensembles if isinstance(ensembles, list) else []
+        if not isinstance(ensembles, list):
+            return []
+        return sorted(ensembles, key=_get_ensemble_priority)
 
     classifier_ids = model_config.get('classifiers')
     if classifier_ids:
@@ -1082,6 +1327,7 @@ DEFAULT_HOST_FILES = (
     "native/host_ipc.py",
     "native/content_cache.py",
     "native/model_registry.py",
+    "native/image_library_manager.py",
     "native/official_models.json",
     "native/bellows_ethics.py",
     "native/bellows_trainer.py",
@@ -2698,7 +2944,7 @@ def main() -> None:
             elif mtype in ('submitItem', 'submitItemPacket'):
                 assembled = packet_assembler.add_packet(msg)
                 if assembled is not None:
-                    priority_engine.submit_item(assembled)
+                    priority_engine.enqueue_ingest(assembled)
                 continue
 
             elif mtype == 'updateTabContext':
@@ -2792,6 +3038,196 @@ def main() -> None:
                         except Exception:
                             pass
                 threading.Thread(target=_run_uninstall, daemon=True).start()
+                continue
+
+            # ------------------------------------------------------------------
+            # Replacement Image Libraries & On-Device Storage Telemetry
+            # ------------------------------------------------------------------
+            elif mtype == 'listImageLibraries':
+                req_id = msg.get('requestId')
+                res = list_image_libraries()
+                if req_id:
+                    res['requestId'] = req_id
+                send_message(res)
+                continue
+
+            elif mtype == 'installImageLibrary':
+                lib_id = str(msg.get('libraryId') or '').strip()
+                req_id = msg.get('requestId')
+                def _run_lib_install(lid=lib_id, rid=req_id):
+                    def _emit_lib_progress(pct: int, status_text: str) -> None:
+                        try:
+                            send_message({
+                                "version": 2,
+                                "type": "imageLibraryProgress",
+                                "requestId": rid,
+                                "libraryId": lid,
+                                "percent": pct,
+                                "status": status_text,
+                            })
+                        except Exception:
+                            pass
+                    try:
+                        res = install_image_library(lid, progress_cb=_emit_lib_progress)
+                    except Exception as exc:
+                        res = {"ok": False, "libraryId": lid, "error": f"{type(exc).__name__}: {exc}"}
+                    if rid:
+                        res["requestId"] = rid
+                    try:
+                        send_message(res)
+                    except Exception:
+                        pass
+                threading.Thread(target=_run_lib_install, daemon=True).start()
+                continue
+
+            elif mtype == 'uninstallImageLibrary':
+                lib_id = str(msg.get('libraryId') or '').strip()
+                req_id = msg.get('requestId')
+                res = uninstall_image_library(lib_id)
+                if req_id:
+                    res['requestId'] = req_id
+                send_message(res)
+                continue
+
+            elif mtype == 'pickImageLibraryFolder':
+                req_id = msg.get('requestId')
+                def _run_pick_folder(rid=req_id):
+                    try:
+                        res = pick_local_folder()
+                    except Exception as exc:
+                        res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                    if rid:
+                        res["requestId"] = rid
+                    try:
+                        send_message(res)
+                    except Exception:
+                        pass
+                threading.Thread(target=_run_pick_folder, daemon=True).start()
+                continue
+
+            elif mtype == 'addCustomImageLibrary':
+                req_id = msg.get('requestId')
+                res = add_custom_image_library(msg.get('path') or '', msg.get('name'))
+                if req_id:
+                    res['requestId'] = req_id
+                send_message(res)
+                continue
+
+            elif mtype == 'getReplacementImage':
+                req_id = msg.get('requestId')
+                lib_id = str(msg.get('libraryId') or '').strip()
+                aspect_ratio = msg.get('aspectRatio', 1.0)
+                seed = msg.get('seed')
+                exclude_keys = msg.get('excludeKeys') if isinstance(msg.get('excludeKeys'), list) else None
+                page_session_id = msg.get('pageSessionId')
+                def _run_get_rep(lid=lib_id, asp=aspect_ratio, sd=seed, ex=exclude_keys, ps=page_session_id, rid=req_id):
+                    try:
+                        res = get_replacement_image(lid, asp, sd, ex, page_session_id=ps)
+                    except Exception as exc:
+                        res = {"ok": False, "libraryId": lid, "error": f"{type(exc).__name__}: {exc}"}
+                    if rid:
+                        res["requestId"] = rid
+                    try:
+                        send_message(res)
+                    except Exception:
+                        pass
+                threading.Thread(target=_run_get_rep, daemon=True).start()
+                continue
+
+            elif mtype == 'getReplacementImagesBatch':
+                req_id = msg.get('requestId')
+                lib_id = str(msg.get('libraryId') or '').strip()
+                count = int(msg.get('count') or 12)
+                exclude_keys = msg.get('excludeKeys') if isinstance(msg.get('excludeKeys'), list) else None
+                target_aspect = msg.get('targetAspect')
+                def _run_get_rep_batch(lid=lib_id, cnt=count, ex=exclude_keys, asp=target_aspect, rid=req_id):
+                    try:
+                        res = get_replacement_images_batch(lid, cnt, exclude_keys=ex, target_aspect=asp)
+                    except Exception as exc:
+                        res = {"ok": False, "libraryId": lid, "images": [], "error": f"{type(exc).__name__}: {exc}"}
+                    if rid:
+                        res["requestId"] = rid
+                    try:
+                        send_message(res)
+                    except Exception:
+                        pass
+                threading.Thread(target=_run_get_rep_batch, daemon=True).start()
+                continue
+
+            elif mtype == 'getImageLibraryItems':
+                req_id = msg.get('requestId')
+                lib_id = str(msg.get('libraryId') or '').strip()
+                offset = int(msg.get('offset') or 0)
+                limit = int(msg.get('limit') or 24)
+                filter_mode = str(msg.get('filter') or 'all').strip()
+                query = str(msg.get('query') or '').strip()
+                def _run_get_lib_items(lid=lib_id, off=offset, lim=limit, flt=filter_mode, q=query, rid=req_id):
+                    try:
+                        res = get_image_library_items(lid, off, lim, flt, q)
+                    except Exception as exc:
+                        res = {"ok": False, "libraryId": lid, "items": [], "error": f"{type(exc).__name__}: {exc}"}
+                    if rid:
+                        res["requestId"] = rid
+                    try:
+                        send_message(res)
+                    except Exception:
+                        pass
+                threading.Thread(target=_run_get_lib_items, daemon=True).start()
+                continue
+
+            elif mtype == 'getImageLibraryItemFull':
+                req_id = msg.get('requestId')
+                lib_id = str(msg.get('libraryId') or '').strip()
+                image_key = str(msg.get('imageKey') or '').strip()
+                def _run_get_lib_item_full(lid=lib_id, key=image_key, rid=req_id):
+                    try:
+                        res = get_image_library_item_full(lid, key)
+                    except Exception as exc:
+                        res = {"ok": False, "libraryId": lid, "imageKey": key, "error": f"{type(exc).__name__}: {exc}"}
+                    if rid:
+                        res["requestId"] = rid
+                    try:
+                        send_message(res)
+                    except Exception:
+                        pass
+                threading.Thread(target=_run_get_lib_item_full, daemon=True).start()
+                continue
+
+            elif mtype == 'getDisabledImageLibraryItems':
+                req_id = msg.get('requestId')
+                lib_id = str(msg.get('libraryId') or '').strip()
+                res = get_disabled_image_library_items(lib_id)
+                if req_id:
+                    res['requestId'] = req_id
+                send_message(res)
+                continue
+
+            elif mtype == 'setImageLibraryItemDisabled':
+                req_id = msg.get('requestId')
+                res = set_image_library_item_disabled(
+                    str(msg.get('libraryId') or ''),
+                    str(msg.get('imageKey') or ''),
+                    bool(msg.get('disabled')),
+                )
+                if req_id:
+                    res['requestId'] = req_id
+                send_message(res)
+                continue
+
+            elif mtype == 'getSystemStorageInfo':
+                req_id = msg.get('requestId')
+                def _run_storage_info(rid=req_id):
+                    try:
+                        res = get_system_storage_info(HOST_VERSION)
+                    except Exception as exc:
+                        res = {"ok": False, "hostVersion": HOST_VERSION, "error": f"{type(exc).__name__}: {exc}"}
+                    if rid:
+                        res["requestId"] = rid
+                    try:
+                        send_message(res)
+                    except Exception:
+                        pass
+                threading.Thread(target=_run_storage_info, daemon=True).start()
                 continue
 
             # ------------------------------------------------------------------

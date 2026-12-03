@@ -455,6 +455,71 @@ class BaseClassifier(ABC):
 
 
 
+        <div class="screen2-bottom-panels">
+          <div class="glass-card-3d screen2-subpanel" id="image-libraries-panel">
+            <div class="screen2-subpanel-header">
+              <div>
+                <h2 class="screen2-subpanel-title">Image Libraries</h2>
+                <p class="screen2-subpanel-subtitle">Manage your libraries of replacement images, these can be used to replace blocked images.</p>
+              </div>
+            </div>
+            <div id="image-libraries-list" class="image-libraries-list">
+              <div class="image-library-loading">Loading image libraries...</div>
+            </div>
+            <div id="image-libraries-status" class="image-libraries-status" hidden></div>
+          </div>
+
+          <div class="glass-card-3d screen2-subpanel" id="system-info-panel">
+            <div class="screen2-subpanel-header">
+              <div>
+                <h2 class="screen2-subpanel-title">Version &amp; Storage</h2>
+                <p class="screen2-subpanel-subtitle">Installed software versions, optional modules, and on-device disk footprint.</p>
+              </div>
+              <button type="button" class="btn-ember-outline screen2-subpanel-action" id="refresh-storage-btn">
+                Refresh
+              </button>
+            </div>
+            <div class="sys-info-rows">
+              <div class="sys-info-row">
+                <span class="sys-info-label">Browser Extension</span>
+                <span class="sys-info-value" id="sys-ext-version">-</span>
+              </div>
+              <div class="sys-info-row">
+                <span class="sys-info-label">Native Host</span>
+                <span class="sys-info-value" id="sys-host-version">-</span>
+              </div>
+              <div class="sys-info-row">
+                <span class="sys-info-label">FvF Bellows Module</span>
+                <span class="sys-info-value" id="sys-bellows-status">-</span>
+              </div>
+            </div>
+            <div class="sys-storage-box">
+              <div class="sys-storage-total-row">
+                <span>Total On-Device Space</span>
+                <strong id="sys-storage-total">-</strong>
+              </div>
+              <div class="sys-storage-breakdown">
+                <div class="sys-storage-item">
+                  <span>Classifiers &amp; Models</span>
+                  <span id="sys-storage-models">-</span>
+                </div>
+                <div class="sys-storage-item">
+                  <span>Image Libraries</span>
+                  <span id="sys-storage-libraries">-</span>
+                </div>
+                <div class="sys-storage-item">
+                  <span>Bellows Cache &amp; Datasets</span>
+                  <span id="sys-storage-bellows">-</span>
+                </div>
+                <div class="sys-storage-item">
+                  <span>Python Runtime &amp; Host</span>
+                  <span id="sys-storage-runtime">-</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div
 
           class="glass-card-3d"

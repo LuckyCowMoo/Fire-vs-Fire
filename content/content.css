@@ -6,8 +6,6 @@ img.ai-detected {
   cursor: help !important;
 }
 
-img.ai-detected:hover,
-a:hover > img.ai-detected,
 img.ai-detected.fvf-hover-active {
   filter: blur(0px) saturate(1) brightness(1) !important;
   animation: none !important;
@@ -27,6 +25,44 @@ img.ai-detected.fvf-hover-active {
   box-sizing: border-box;
   line-height: 1.25;
   white-space: nowrap;
+}
+
+img.fvf-safe-flash {
+  animation: fvf-safe-flash-img 0.65s ease-out 1 !important;
+}
+
+@keyframes fvf-safe-flash-img {
+  0% {
+    filter: none;
+    box-shadow: none;
+  }
+  25% {
+    filter: sepia(0.18) hue-rotate(80deg) saturate(1.18) brightness(1.04);
+    box-shadow: inset 0 0 0 2px rgba(74, 222, 128, 0.35), 0 0 12px rgba(74, 222, 128, 0.28);
+  }
+  100% {
+    filter: none;
+    box-shadow: none;
+  }
+}
+
+.fvf-safe-flash-text {
+  animation: fvf-safe-flash-text 0.65s ease-out 1 !important;
+}
+
+@keyframes fvf-safe-flash-text {
+  0% {
+    background-color: transparent;
+    box-shadow: none;
+  }
+  25% {
+    background-color: rgba(74, 222, 128, 0.16);
+    box-shadow: 0 0 8px rgba(74, 222, 128, 0.18);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+  }
 }
 
 /* ============================================================================

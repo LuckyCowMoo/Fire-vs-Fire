@@ -46,6 +46,9 @@ except OSError:
 sys.stdout = sys.stderr
 
 _stdout_lock = threading.Lock()
+_packet_seq = 0
+MAX_SINGLE_FRAME_BYTES = 650 * 1024
+MAX_HOST_PACKET_CHUNK_CHARS = 450 * 1024
 
 
 def read_message() -> Optional[Dict[str, Any]]:
@@ -74,22 +77,38 @@ def read_message() -> Optional[Dict[str, Any]]:
 
 
 def send_message(message: Dict[str, Any]) -> None:
-    """Write a length-prefixed JSON frame safely under the 1 MB Native Messaging limit."""
-    encoded = json.dumps(message, separators=(",", ":")).encode("utf-8")
-    max_safe_bytes = 750 * 1024
-    if (
-        len(encoded) >= max_safe_bytes
-        and isinstance(message, dict)
-        and "results" in message
-        and isinstance(message["results"], list)
-    ):
-        log(f"[Native] Warning: message size ({len(encoded)} bytes) exceeds safe limit; truncating results")
-        while len(encoded) >= max_safe_bytes and len(message["results"]) > 1:
-            message["results"] = message["results"][: len(message["results"]) // 2]
-            encoded = json.dumps(message, separators=(",", ":")).encode("utf-8")
+    """Write a length-prefixed JSON frame, chunking oversized payloads under the 1 MB Native Messaging limit."""
+    global _packet_seq
+    raw_str = json.dumps(message, separators=(",", ":"))
+    encoded = raw_str.encode("utf-8")
+    if len(encoded) < MAX_SINGLE_FRAME_BYTES:
+        with _stdout_lock:
+            _raw_stdout.write(struct.pack("<I", len(encoded)))
+            _raw_stdout.write(encoded)
+            _raw_stdout.flush()
+        return
+
+    total_packets = max(1, (len(raw_str) + MAX_HOST_PACKET_CHUNK_CHARS - 1) // MAX_HOST_PACKET_CHUNK_CHARS)
+    req_id = message.get("requestId") if isinstance(message, dict) else None
     with _stdout_lock:
-        _raw_stdout.write(struct.pack("<I", len(encoded)))
-        _raw_stdout.write(encoded)
+        _packet_seq += 1
+        packet_group_id = f"resp-{int(time.time() * 1000)}-{_packet_seq}"
+        for pkt_idx in range(total_packets):
+            start = pkt_idx * MAX_HOST_PACKET_CHUNK_CHARS
+            chunk = raw_str[start:start + MAX_HOST_PACKET_CHUNK_CHARS]
+            pkt_bytes = json.dumps(
+                {
+                    "type": "nativeResponsePacket",
+                    "packetGroupId": packet_group_id,
+                    "packetIndex": pkt_idx,
+                    "totalPackets": total_packets,
+                    "requestId": req_id,
+                    "dataChunk": chunk,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+            _raw_stdout.write(struct.pack("<I", len(pkt_bytes)))
+            _raw_stdout.write(pkt_bytes)
         _raw_stdout.flush()
 
 
@@ -152,8 +171,11 @@ class PacketAssembler:
                 meta = dict(msg)
                 meta.pop("dataChunk", None)
                 entry["meta"] = meta
-            elif entry["meta"] is not None and msg.get("model") and not entry["meta"].get("model"):
-                entry["meta"]["model"] = msg.get("model")
+            elif entry["meta"] is not None:
+                if msg.get("model") and not entry["meta"].get("model"):
+                    entry["meta"]["model"] = msg.get("model")
+                if msg.get("aspectRatio") is not None and entry["meta"].get("aspectRatio") is None:
+                    entry["meta"]["aspectRatio"] = msg.get("aspectRatio")
 
             if len(entry["chunks"]) >= entry["total_packets"]:
                 full_data = "".join(entry["chunks"].get(i, "") for i in range(entry["total_packets"]))

@@ -5,6 +5,234 @@
   'use strict';
 
   const textHoverHandlers = new WeakMap();
+  const elementReplacementUrls = new WeakMap();
+
+  function setSwappingSrcGuard(element) {
+    if (!element || !element.dataset) return;
+    element.dataset.fvfSwappingSrc = '1';
+    setTimeout(() => {
+      if (element.dataset && element.dataset.fvfSwappingSrc === '1') {
+        delete element.dataset.fvfSwappingSrc;
+      }
+    }, 150);
+  }
+
+  const activeCrossfadeGhosts = new WeakMap();
+
+  function clearCrossfadeGhost(element) {
+    const entry = activeCrossfadeGhosts.get(element);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.scrollHandler) {
+      window.removeEventListener('scroll', entry.scrollHandler, { capture: true });
+    }
+    if (entry.ghost && entry.ghost.parentNode) {
+      entry.ghost.remove();
+    }
+    activeCrossfadeGhosts.delete(element);
+  }
+
+  function isElementInViewportForFade(element) {
+    if (!element || !element.isConnected || !element.getBoundingClientRect) return false;
+    if (typeof document !== 'undefined' && document.hidden) return false;
+    const rect = element.getBoundingClientRect();
+    if (!rect || rect.width < 2 || rect.height < 2) return false;
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+    return rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
+  }
+
+  function snapshotVisualOverlay(element) {
+    if (!isElementInViewportForFade(element)) return null;
+    const oldSrc = element.currentSrc || element.src || '';
+    if (!oldSrc) return null;
+    const rect = element.getBoundingClientRect();
+    const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(element) : null;
+    const hostRoot = document.documentElement || document.body;
+    if (!hostRoot) return null;
+
+    const ghost = document.createElement('img');
+    ghost.className = 'fvf-crossfade-ghost';
+    ghost.setAttribute('aria-hidden', 'true');
+    if (ghost.dataset) {
+      ghost.dataset.fvfSwappingSrc = '1';
+      ghost.dataset.fvfOriginalSrc = '';
+    }
+    ghost.src = oldSrc;
+    ghost.style.setProperty('position', 'fixed', 'important');
+    ghost.style.setProperty('left', `${rect.left}px`, 'important');
+    ghost.style.setProperty('top', `${rect.top}px`, 'important');
+    ghost.style.setProperty('width', `${rect.width}px`, 'important');
+    ghost.style.setProperty('height', `${rect.height}px`, 'important');
+    ghost.style.setProperty('margin', '0', 'important');
+    ghost.style.setProperty('padding', '0', 'important');
+    ghost.style.setProperty('border', 'none', 'important');
+    ghost.style.setProperty('box-shadow', 'none', 'important');
+    ghost.style.setProperty('max-width', 'none', 'important');
+    ghost.style.setProperty('max-height', 'none', 'important');
+    ghost.style.setProperty('pointer-events', 'none', 'important');
+    ghost.style.setProperty('z-index', '2147483644', 'important');
+    ghost.style.setProperty('object-fit', (cs && cs.objectFit) || 'fill', 'important');
+    ghost.style.setProperty('object-position', (cs && cs.objectPosition) || '50% 50%', 'important');
+    ghost.style.setProperty('border-radius', (cs && cs.borderRadius) || '0px', 'important');
+    if (cs && cs.filter && cs.filter !== 'none') {
+      ghost.style.setProperty('filter', cs.filter, 'important');
+    }
+    ghost.style.setProperty('opacity', (cs && cs.opacity) || '1', 'important');
+    ghost.style.setProperty('transition', 'opacity 180ms ease', 'important');
+
+    hostRoot.appendChild(ghost);
+
+    const scrollHandler = () => {
+      if (!ghost.isConnected || !element.isConnected) return;
+      const r = element.getBoundingClientRect();
+      ghost.style.setProperty('left', `${r.left}px`, 'important');
+      ghost.style.setProperty('top', `${r.top}px`, 'important');
+    };
+    window.addEventListener('scroll', scrollHandler, { capture: true, passive: true });
+
+    const entry = { ghost, scrollHandler, timer: null };
+    activeCrossfadeGhosts.set(element, entry);
+    return entry;
+  }
+
+  function startGhostFadeOut(element, ghostEntry) {
+    if (!ghostEntry || !ghostEntry.ghost) return;
+    const { ghost } = ghostEntry;
+    const decodeWait =
+      typeof element.decode === 'function'
+        ? Promise.race([
+            element.decode().catch(() => {}),
+            new Promise((res) => setTimeout(res, 80))
+          ])
+        : Promise.resolve();
+
+    decodeWait.then(() => {
+      if (activeCrossfadeGhosts.get(element) !== ghostEntry || !ghost.isConnected) return;
+      requestAnimationFrame(() => {
+        if (activeCrossfadeGhosts.get(element) !== ghostEntry || !ghost.isConnected) return;
+        ghost.style.setProperty('opacity', '0', 'important');
+        ghostEntry.timer = setTimeout(() => {
+          if (activeCrossfadeGhosts.get(element) === ghostEntry) {
+            clearCrossfadeGhost(element);
+          } else if (ghost.parentNode) {
+            ghost.remove();
+          }
+        }, 200);
+      });
+    });
+  }
+
+  function stashPictureSources(element) {
+    const parent = element && element.parentElement;
+    if (!parent || !parent.tagName || parent.tagName.toLowerCase() !== 'picture') return;
+    parent.querySelectorAll('source').forEach((source) => {
+      if (source.dataset && source.dataset.fvfOriginalSrcset === undefined && source.hasAttribute('srcset')) {
+        source.dataset.fvfOriginalSrcset = source.getAttribute('srcset') || '';
+        source.removeAttribute('srcset');
+      }
+    });
+  }
+
+  function restorePictureSources(element) {
+    const parent = element && element.parentElement;
+    if (!parent || !parent.tagName || parent.tagName.toLowerCase() !== 'picture') return;
+    parent.querySelectorAll('source').forEach((source) => {
+      if (source.dataset && source.dataset.fvfOriginalSrcset !== undefined) {
+        const orig = source.dataset.fvfOriginalSrcset;
+        if (orig) {
+          source.setAttribute('srcset', orig);
+        }
+        delete source.dataset.fvfOriginalSrcset;
+      }
+    });
+  }
+
+  function applyReplacementSrc(element, dataUrl) {
+    if (!element || !dataUrl || element.tagName?.toLowerCase() !== 'img') return false;
+    if (element.dataset) {
+      if (element.dataset.fvfOriginalSrc === undefined) {
+        element.dataset.fvfOriginalSrc = element.getAttribute('src') || element.currentSrc || element.src || '';
+        element.dataset.fvfOriginalSrcset = element.getAttribute('srcset') || '';
+        element.dataset.fvfOriginalLoading = element.getAttribute('loading') || '';
+        element.dataset.fvfOriginalObjectFit = element.style.getPropertyValue('object-fit') || '';
+        element.dataset.fvfOriginalAspectRatio = element.style.getPropertyValue('aspect-ratio') || '';
+      }
+      if (
+        element.dataset.fvfShowingReplacement !== '1' ||
+        element.hasAttribute('srcset') ||
+        element.src !== dataUrl ||
+        (element.currentSrc && element.currentSrc !== dataUrl)
+      ) {
+        clearCrossfadeGhost(element);
+        const ghostEntry = snapshotVisualOverlay(element);
+        const rect = element.getBoundingClientRect ? element.getBoundingClientRect() : null;
+        if (rect && rect.width > 0 && rect.height > 0 && !element.style.getPropertyValue('aspect-ratio')) {
+          element.style.setProperty('aspect-ratio', `${Math.round(rect.width)} / ${Math.round(rect.height)}`, 'important');
+        }
+        setSwappingSrcGuard(element);
+        stashPictureSources(element);
+        if (element.hasAttribute('srcset')) {
+          element.removeAttribute('srcset');
+        }
+        if (element.getAttribute('loading') === 'lazy') {
+          element.setAttribute('loading', 'eager');
+        }
+        element.style.removeProperty('opacity');
+        element.style.setProperty('object-fit', 'cover', 'important');
+        element.src = dataUrl;
+        element.dataset.fvfShowingReplacement = '1';
+        if (ghostEntry) {
+          startGhostFadeOut(element, ghostEntry);
+        }
+      }
+    }
+    element.style.setProperty('filter', 'blur(0px) saturate(1) brightness(1)', 'important');
+    element.style.setProperty('animation', 'none', 'important');
+    setImageBadgeOpacity(element, '1');
+    return true;
+  }
+
+  function restoreOriginalSrc(element, immediate = false) {
+    if (!element || !element.dataset || element.dataset.fvfOriginalSrc === undefined) return;
+    if (element.dataset.fvfShowingReplacement === '1') {
+      clearCrossfadeGhost(element);
+      const ghostEntry = immediate ? null : snapshotVisualOverlay(element);
+      setSwappingSrcGuard(element);
+      restorePictureSources(element);
+      const origSrc = element.dataset.fvfOriginalSrc;
+      const origSrcset = element.dataset.fvfOriginalSrcset;
+      if (origSrcset) {
+        element.setAttribute('srcset', origSrcset);
+      } else {
+        element.removeAttribute('srcset');
+      }
+      if (origSrc) {
+        element.setAttribute('src', origSrc);
+      }
+      const origLoading = element.dataset.fvfOriginalLoading;
+      if (origLoading) {
+        element.setAttribute('loading', origLoading);
+      }
+      const origFit = element.dataset.fvfOriginalObjectFit;
+      if (origFit) {
+        element.style.setProperty('object-fit', origFit);
+      } else {
+        element.style.removeProperty('object-fit');
+      }
+      const origAspect = element.dataset.fvfOriginalAspectRatio;
+      if (origAspect) {
+        element.style.setProperty('aspect-ratio', origAspect);
+      } else {
+        element.style.removeProperty('aspect-ratio');
+      }
+      element.style.removeProperty('opacity');
+      element.dataset.fvfShowingReplacement = '0';
+      if (ghostEntry) {
+        startGhostFadeOut(element, ghostEntry);
+      }
+    }
+  }
 
   function computeBorderWidth(el, multiplier = 1) {
     if (!el) return 0;
@@ -107,13 +335,24 @@
 
   function clearImageStyles(element) {
     if (!element) return;
+    clearCrossfadeGhost(element);
+    restoreOriginalSrc(element, true);
+    elementReplacementUrls.delete(element);
     element.classList.remove('ai-detected');
     element.style.setProperty('filter', 'blur(0px) saturate(1) brightness(1)', 'important');
     element.style.setProperty('animation', 'none', 'important');
     element.style.setProperty('outline', 'none', 'important');
     element.style.setProperty('box-shadow', 'none', 'important');
-    if (element.dataset && element.dataset.aiBlur) {
+    element.style.removeProperty('opacity');
+    element.style.removeProperty('transition');
+    if (element.dataset) {
       delete element.dataset.aiBlur;
+      delete element.dataset.fvfOriginalSrc;
+      delete element.dataset.fvfOriginalSrcset;
+      delete element.dataset.fvfOriginalLoading;
+      delete element.dataset.fvfOriginalObjectFit;
+      delete element.dataset.fvfOriginalAspectRatio;
+      delete element.dataset.fvfShowingReplacement;
     }
     getImageBadgeIds(element).forEach((badgeId) => {
       const badge = badgeId ? document.getElementById(badgeId) : null;
@@ -163,11 +402,21 @@
     }
 
     const useAlwaysModes = phase === 'hover';
-    const showBlur = useAlwaysModes ? state.blurMode === 'always' : state.blurMode !== 'off';
-    if (showBlur && state.blurAmount > 0) {
-      hideImageAi(element, state.blurAmount);
+    const repUrl = elementReplacementUrls.get(element) || '';
+    const showReplace =
+      Boolean(repUrl) &&
+      (useAlwaysModes ? state.replaceMode === 'always' : state.replaceMode !== 'off');
+
+    if (showReplace) {
+      applyReplacementSrc(element, repUrl);
     } else {
-      showImageAi(element);
+      restoreOriginalSrc(element);
+      const showBlur = useAlwaysModes ? state.blurMode === 'always' : state.blurMode !== 'off';
+      if (showBlur && state.blurAmount > 0) {
+        hideImageAi(element, state.blurAmount);
+      } else {
+        showImageAi(element);
+      }
     }
 
     const showBorder = useAlwaysModes ? state.borderMode === 'always' : state.borderMode !== 'off';
@@ -261,9 +510,24 @@
       return { mode };
     });
 
+    const replaceCandidates = matched.map(({ cfg }) => {
+      const styles = cfg.styles?.image || {};
+      const libId = typeof styles.replaceLibraryId === 'string' ? styles.replaceLibraryId.trim() : '';
+      const mode = libId ? (styles.replaceMode || 'off') : 'off';
+      return { mode, libId };
+    });
+
     const blurMode = resolveCombinedMode(blurCandidates);
     const borderMode = resolveCombinedMode(borderCandidates);
     const badgeMode = resolveCombinedMode(badgeCandidates);
+    const replaceMode = resolveCombinedMode(replaceCandidates);
+
+    if (options.replacementDataUrl) {
+      elementReplacementUrls.set(element, options.replacementDataUrl);
+    } else if (replaceMode === 'off') {
+      elementReplacementUrls.delete(element);
+    }
+    const repUrl = elementReplacementUrls.get(element) || '';
 
     const blurAmounts = blurCandidates.filter((c) => c.mode !== 'off').map((c) => c.amount);
     const blurAmount = blurAmounts.length
@@ -286,15 +550,22 @@
     element.title = `${badgeLabel} (${(maxScore * 100).toFixed(1)}% confidence)`;
     element.style.setProperty('pointer-events', 'auto', 'important');
 
-    const showBlur = blurMode !== 'off';
-    if (showBlur && blurAmount > 0) {
-      hideImageAi(element, blurAmount);
+    const isHoverActive = Boolean(element.classList && element.classList.contains('fvf-hover-active'));
+    const showReplace = Boolean(repUrl) && (isHoverActive ? replaceMode === 'always' : replaceMode !== 'off');
+    if (showReplace) {
+      applyReplacementSrc(element, repUrl);
     } else {
-      showImageAi(element);
+      restoreOriginalSrc(element);
+      const showBlur = isHoverActive ? blurMode === 'always' : blurMode !== 'off';
+      if (showBlur && blurAmount > 0) {
+        hideImageAi(element, blurAmount);
+      } else {
+        showImageAi(element);
+      }
     }
     element.dataset.aiBlur = String(blurAmount);
 
-    const showBorder = borderMode !== 'off';
+    const showBorder = isHoverActive ? borderMode === 'always' : borderMode !== 'off';
     const bw = showBorder && borderMultiplier > 0 ? computeBorderWidth(element, borderMultiplier) : 0;
     if (bw > 0) {
       element.style.setProperty('outline', `${bw}px solid ${borderColor}`, 'important');
@@ -359,7 +630,8 @@
       borderMode,
       borderMultiplier,
       borderColor,
-      badgeMode
+      badgeMode,
+      replaceMode
     });
 
     if (!element.dataset.aiToggleAttached) {
@@ -368,6 +640,10 @@
 
     if (options.preview) {
       element.dataset.aiPreview = 'true';
+    }
+
+    if (element.classList && element.classList.contains('fvf-hover-active')) {
+      applyImageInteractionState(element, 'hover', settings);
     }
 
     if (typeof options.onApplied === 'function') {
@@ -576,6 +852,10 @@
     });
   }
 
+  function getReplacementUrl(element) {
+    return elementReplacementUrls.get(element) || '';
+  }
+
   global.FVFVisualEffects = {
     computeBorderWidth,
     hexToRgb,
@@ -595,6 +875,7 @@
     applyImageMatchedStyles,
     applyTextMatchedStyles,
     buildPreviewMatchFromEnsemble,
-    applyPreviewFromEnsemble
+    applyPreviewFromEnsemble,
+    getReplacementUrl
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

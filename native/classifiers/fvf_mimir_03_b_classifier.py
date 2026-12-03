@@ -84,7 +84,7 @@ class FvfMimir03BClassifier(BaseClassifier):
         return {"text"}
 
     def get_model_name(self) -> str:
-        return "FvF Mímir 03 B"
+        return "FvF Mímir 3"
 
     def get_label(self) -> str:
         return "AI text"

@@ -3,16 +3,16 @@
   "repository": "LuckyCowMoo/Fire-vs-Fire",
   "branch": "FVF-clean",
   "author": "LuckyCowMoo",
-  "updated_at": "2026-11-09T11:45:00Z",
+  "updated_at": "2026-12-02T22:37:42Z",
   "models": [
     {
       "id": "fvf_heimdall02",
-      "name": "FvF Heimdall V2",
+      "name": "FvF Heimdall 2",
       "version": "2.1.0",
       "modality": "image",
       "status": "available",
       "is_ai_detector": true,
-      "category_name": "FvF Heimdall V2",
+      "category_name": "FvF Heimdall 2",
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF4D1C",
@@ -55,16 +55,17 @@
         }
       ],
       "download_size": "192 MB",
-      "ram_size": "1.2 GB VRAM / RAM"
+      "ram_size": "1.2 GB VRAM / RAM",
+      "recommended": false
     },
     {
       "id": "fvf_heimdall03",
-      "name": "FvF Heimdall 03",
+      "name": "FvF Heimdall 3",
       "version": "3.0.0-preview",
       "modality": "image",
       "status": "available",
       "is_ai_detector": true,
-      "category_name": "FvF Heimdall 03",
+      "category_name": "FvF Heimdall 3",
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF2E00",
@@ -107,69 +108,25 @@
         }
       ],
       "download_size": "207 MB",
-      "ram_size": "1.4 GB VRAM / RAM"
-    },
-    {
-      "id": "fvf_heimdall04",
-      "name": "FvF Heimdall 04",
-      "version": "4.0.0-preview",
-      "modality": "image",
-      "status": "available",
-      "is_ai_detector": true,
-      "category_name": "FvF Heimdall 04",
-      "label": "AI generated",
-      "default_threshold": 0.75,
-      "default_color": "#FF1744",
-      "size_mb": 198.3,
-      "architecture": "Quad-Stream 24-Ch FFT + ForensicNeXt + Intrinsic Structural Grouping + ConvNeXt-Base",
-      "tagline": "State-of-the-Art AI Image Detector with Intrinsic Grouping",
-      "description": "Our latest flagship AI image detector. Combines ConvNeXt-V2 Base semantics, 24-channel FFT & spatial noise forensics, and a lightweight Intrinsic Structural Grouping branch that dynamically conditions sensitivity based on hard-line energy, local contrast, and flat-patch ratio.",
-      "files": [
-        {
-          "type": "classifier_py",
-          "relative_path": "native/classifiers/fvf_heimdall_04_classifier.py",
-          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_heimdall_04_classifier.py",
-          "required": true
-        },
-        {
-          "type": "support_py",
-          "relative_path": "native/classifiers/_heimdall_arch.py",
-          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_arch.py",
-          "required": true
-        },
-        {
-          "type": "support_py",
-          "relative_path": "native/classifiers/_heimdall_base.py",
-          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/_heimdall_base.py",
-          "required": true
-        },
-        {
-          "type": "weights_pt",
-          "relative_path": "native/classifiers/fvf_heimdall_04_best.pt",
-          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_best.pt",
-          "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_heimdall_04_best.pt",
-          "required": true
-        }
-      ],
-      "download_size": "198 MB",
-      "ram_size": "1.4 GB VRAM / RAM"
+      "ram_size": "1.4 GB VRAM / RAM",
+      "recommended": false
     },
     {
       "id": "fvf_heimdall04_b",
-      "name": "FvF Heimdall 04 B",
-      "version": "4.1.0-preview",
+      "name": "FvF Heimdall 4.1",
+      "version": "4.1.0",
       "modality": "image",
       "status": "available",
       "recommended": true,
       "is_ai_detector": true,
-      "category_name": "FvF Heimdall 04 B",
+      "category_name": "FvF Heimdall 4.1",
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF0055",
       "size_mb": 198.3,
       "architecture": "Quad-Stream 24-Ch FFT + ForensicNeXt + Intrinsic Structural Grouping + AFPL Loss",
       "tagline": "Calibrated Anti-False-Positive AI Detector",
-      "description": "FvF Heimdall 04 B features our calibrated Asymmetric False Positive Loss (AFPL) with quadratic penalty above 30% AI probability, cutting false alarms on real-world photos, art, and screenshots by 65% while preserving 88.3% overall accuracy.",
+      "description": "FvF Heimdall 4.1 (v4.1.0, Epoch 13) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and community misclassification reports. Achieves 98.74% AUC, 95.31% balanced accuracy, and 3.66% FPR on the 3,929-image unseen pro-photo holdout @ 75% threshold.",
       "files": [
         {
           "type": "classifier_py",
@@ -242,12 +199,12 @@
     },
     {
       "id": "fvf_mimir_03_b",
-      "name": "FvF Mímir 03 B",
+      "name": "FvF Mímir 3",
       "version": "3.0.0",
       "modality": "text",
       "status": "available",
       "is_ai_detector": true,
-      "category_name": "FvF Mímir 03 B",
+      "category_name": "FvF Mímir 3",
       "label": "AI text",
       "default_threshold": 0.5,
       "default_color": "#FF6218",
@@ -307,12 +264,12 @@
     },
     {
       "id": "fvf_mimir_02",
-      "name": "Mimir 02 B",
+      "name": "FvF Mímir 2",
       "version": "2.2.0",
       "modality": "text",
       "status": "available",
       "is_ai_detector": true,
-      "category_name": "Mimir 02 B",
+      "category_name": "FvF Mímir 2",
       "label": "AI text",
       "default_threshold": 0.75,
       "default_color": "#FF6218",
@@ -373,13 +330,13 @@
     },
     {
       "id": "fvf_huginn_01",
-      "name": "Huginn V1",
+      "name": "FvF Huginn 1",
       "version": "1.0.0-preview",
       "modality": "video",
       "status": "coming_soon",
       "is_ai_detector": true,
       "special_badge": "Coming Soon",
-      "category_name": "Huginn V1",
+      "category_name": "FvF Huginn 1",
       "label": "AI video",
       "default_threshold": 0.75,
       "default_color": "#F34142",
@@ -393,13 +350,13 @@
     },
     {
       "id": "fvf_bragi_01",
-      "name": "Bragi V1",
+      "name": "FvF Bragi 1",
       "version": "1.0.0-preview",
       "modality": "audio",
       "status": "coming_soon",
       "is_ai_detector": true,
       "special_badge": "Coming Soon",
-      "category_name": "Bragi V1",
+      "category_name": "FvF Bragi 1",
       "label": "AI audio",
       "default_threshold": 0.75,
       "default_color": "#FFD438",
@@ -413,7 +370,7 @@
     }
   ],
   "host_version": "2.3.0",
-  "release_notes": "FvF v2.3.0: Unified FvF Mímir 03 B text classifier (Weight-Only INT8 ONNX), per-classifier suggested category thresholds, and context-aware feed vs. article DOM grouping.",
+  "release_notes": "FvF v2.3.0: Unified FvF Mímir 3 text classifier (Weight-Only INT8 ONNX), per-classifier suggested category thresholds, and context-aware feed vs. article DOM grouping.",
   "host_files": [
     "native/echo_host_V2.py",
     "native/model_registry.py",

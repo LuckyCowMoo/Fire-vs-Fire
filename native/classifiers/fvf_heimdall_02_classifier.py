@@ -22,7 +22,7 @@ except Exception:  # pragma: no cover
 class FvfHeimdall02Classifier(HeimdallBaseClassifier):
     """FvF Heimdall 02 (ConvNeXt-V2 + 20-Channel SRNet Forensic) image classifier."""
 
-    MODEL_NAME: str = "FvF Heimdall 02"
+    MODEL_NAME: str = "FvF Heimdall 2"
     DEFAULT_BACKBONE: str = "convnextv2_tiny"
     USE_FORENSICNEXT: bool = False
     USE_GENRE_BRANCH: bool = False

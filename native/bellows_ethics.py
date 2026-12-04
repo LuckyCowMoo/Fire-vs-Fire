@@ -314,7 +314,12 @@ def _llm_screen(
             cache_dir=str(gatekeeper_dir),
             low_cpu_mem_usage=True,
         )
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
         model = model.to(device).eval()
 
         if progress_cb:
@@ -394,8 +399,11 @@ def _llm_screen(
             pass
         gc.collect()
         try:
-            if torch_mod is not None and torch_mod.cuda.is_available():
-                torch_mod.cuda.empty_cache()
+            if torch_mod is not None:
+                if torch_mod.cuda.is_available():
+                    torch_mod.cuda.empty_cache()
+                elif hasattr(torch_mod.backends, "mps") and torch_mod.backends.mps.is_available():
+                    torch_mod.mps.empty_cache()
         except Exception:
             pass
 

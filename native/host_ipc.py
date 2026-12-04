@@ -7,6 +7,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -17,7 +18,7 @@ from PIL import Image
 
 LOG_FILE_LOCAL = Path(__file__).resolve().parent / "native_host.log"
 LOG_FILE_ROOT = Path(__file__).resolve().parent.parent / "native_host_v2.log"
-LOG_FILE_TEMP = Path(os.environ.get("TEMP", os.environ.get("TMP", "."))) / "native_host_v2.log"
+LOG_FILE_TEMP = Path(tempfile.gettempdir()) / "native_host_v2.log"
 
 _log_lock = threading.Lock()
 

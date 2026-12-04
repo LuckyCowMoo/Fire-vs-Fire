@@ -1,6 +1,6 @@
-#!.venv311/Scripts/python.exe
+#!/usr/bin/env python3
 """
-PYTHON ENVIRONMENT: .venv311 (Python 3.11 with GPU support via torch-directml / CUDA / MPS)
+PYTHON ENVIRONMENT: .venv (Python 3.10+ with GPU/NPU acceleration via CUDA / MPS / CoreML / DirectML)
 LOG FILE: ../native_host_v2.log
 
 Dynamic Prioritisation & Single-Item Streaming Architecture:
@@ -1321,11 +1321,16 @@ def list_models(
 # Catalog & Release-Diff Updater Helpers
 # ============================================================================
 
-HOST_VERSION = "2.3.0"
+HOST_VERSION = "2.4.0"
 GITHUB_RELEASE_LATEST_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases/latest"
 GITHUB_RELEASES_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases"
 OFFICIAL_CATALOG_URL = "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/official_models.json"
 DEFAULT_HOST_FILES = (
+    "Install-FireVsFire-NativeHost.command",
+    "Uninstall-FireVsFire-NativeHost.command",
+    "native/install-macos.sh",
+    "native/uninstall-macos.sh",
+    "native/run_host.sh",
     "native/echo_host_V2.py",
     "native/host_ipc.py",
     "native/content_cache.py",
@@ -1338,6 +1343,7 @@ DEFAULT_HOST_FILES = (
     "native/classifiers/base_classifier.py",
     "native/classifiers/_heimdall_arch.py",
     "native/classifiers/_heimdall_base.py",
+    "native/classifiers/Resnet50_spider.py",
     "native/classifiers/mimir_extractor.py",
 )
 ALLOWED_GITHUB_PREFIXES = (
@@ -1347,12 +1353,13 @@ ALLOWED_GITHUB_PREFIXES = (
 )
 WEIGHT_EXTENSIONS = (".pt", ".onnx", ".joblib", ".bin", ".pth", ".safetensors")
 _TEXT_FILE_EXTENSIONS = frozenset({
-    ".py", ".json", ".bat", ".ps1", ".reg", ".txt", ".md",
+    ".py", ".json", ".bat", ".ps1", ".reg", ".sh", ".command", ".txt", ".md",
     ".js", ".html", ".css", ".svg", ".yaml", ".yml",
 })
 _MACHINE_LOCAL_HOST_PATHS = frozenset({
     "manifest.json",
     "native/manifest.chrome.json",
+    "native/manifest.edge.json",
     "native/manifest.firefox.json",
     "native/register-chrome-host.reg",
     "native/register-firefox-host.reg",
@@ -1890,12 +1897,25 @@ def _evaluate_model_disk_status(model: Dict[str, Any]) -> Tuple[bool, Optional[s
     if not has_weight_entry:
         return False, None
 
+    has_fallback_weight = False
+    for f_entry in files:
+        if f_entry.get("fallback_weight"):
+            rel_path = f_entry.get("relative_path", "")
+            safe_path = _resolve_safe_repo_path(rel_path)
+            if safe_path is not None and safe_path.exists() and safe_path.stat().st_size > 0:
+                has_fallback_weight = True
+                break
+
     for f_entry in files:
         if not f_entry.get("required", True):
             continue
         rel_path = f_entry.get("relative_path", "")
+        is_weight = Path(rel_path).suffix.lower() in WEIGHT_EXTENSIONS
         safe_path = _resolve_safe_repo_path(rel_path)
-        if safe_path is None or not safe_path.exists() or safe_path.stat().st_size == 0:
+        exists = safe_path is not None and safe_path.exists() and safe_path.stat().st_size > 0
+        if not exists:
+            if is_weight and has_fallback_weight and str(f_entry.get("type") or "").startswith("weights_onnx"):
+                continue
             return False, None
 
     total_weight_bytes = 0
@@ -2124,9 +2144,13 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
 
     # Immediately emit 0% with known total size on tile
     _emit_progress(0, effective_total_bytes, pct_override=0)
+    primary_weight_ok = False
 
     for file_idx, f_entry in enumerate(files):
         rel_path = f_entry.get("relative_path", "")
+        ftype = str(f_entry.get("type") or "")
+        if f_entry.get("fallback_weight") and primary_weight_ok:
+            continue
         primary_url = f_entry.get("url", "")
         fallback_url = f_entry.get("fallback_url", "")
         release_asset, _ = _resolve_release_asset_for_file(f_entry, latest_release)
@@ -2164,9 +2188,11 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
             cumulative_bytes += file_size
             if cumulative_bytes > effective_total_bytes:
                 effective_total_bytes = cumulative_bytes
-            is_last = (file_idx == total_files - 1)
+            is_last = (file_idx == total_files - 1) or all(ff.get("fallback_weight") for ff in files[file_idx + 1:])
             _emit_progress(cumulative_bytes, effective_total_bytes, pct_override=100 if is_last else None)
             downloaded_files.append(rel_path)
+            if ftype.startswith("weights_onnx"):
+                primary_weight_ok = True
             continue
 
         urls_to_try = [primary_url]
@@ -2208,6 +2234,8 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
                         os.replace(tmp_path, dest_path)
                         success = True
                         downloaded_files.append(rel_path)
+                        if ftype.startswith("weights_onnx"):
+                            primary_weight_ok = True
                         actual_size = dest_path.stat().st_size
                         drift = actual_size - file_bytes_so_far
                         if drift != 0:
@@ -2215,7 +2243,7 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
                             if cumulative_bytes > effective_total_bytes:
                                 effective_total_bytes = cumulative_bytes
                         log(f"[Downloader] Successfully downloaded {dest_path.name} ({actual_size} bytes)")
-                        is_last = (file_idx == total_files - 1)
+                        is_last = (file_idx == total_files - 1) or (primary_weight_ok and all(ff.get("fallback_weight") for ff in files[file_idx + 1:]))
                         raw_pct = int((cumulative_bytes / effective_total_bytes) * 100) if effective_total_bytes > 0 else (100 if is_last else 0)
                         _emit_progress(cumulative_bytes, effective_total_bytes, pct_override=100 if is_last else min(99, raw_pct))
                         break
@@ -2752,6 +2780,8 @@ def apply_host_updates(request_id: Optional[str] = None) -> Dict[str, Any]:
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     tmp_path.write_bytes(entry_bytes)
                     os.replace(tmp_path, target_path)
+                    if sys.platform != "win32" and rel_path.lower().endswith((".sh", ".command")):
+                        os.chmod(target_path, 0o755)
                     updated_files.append(rel_path)
                     log(f"[Updater] Updated {rel_path} from release {release.get('tag_name')}")
                 except Exception as file_exc:
@@ -2860,6 +2890,16 @@ def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
                             if status_file.is_file():
                                 charging = (status_file.read_text(encoding='utf-8').strip().lower() == 'charging')
                             source = 'linux_sysfs'
+        elif sys.platform == 'darwin':
+            import subprocess
+            out = subprocess.check_output(['pmset', '-g', 'batt'], text=True, timeout=2.0)
+            is_plugged = ('AC Power' in out)
+            m = re.search(r'(\d+)%', out)
+            if m:
+                has_battery = True
+                pct = int(m.group(1))
+                charging = ('charging;' in out.lower() and 'discharging' not in out.lower())
+            source = 'macos_pmset'
     except Exception as e:
         log(f"Error querying power status: {e}")
 

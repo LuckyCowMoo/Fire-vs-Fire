@@ -153,6 +153,14 @@ def get_power_status() -> Dict[str, Any]:
                             pct = int((sup / "capacity").read_text(encoding="utf-8").strip())
                         if (sup / "status").is_file():
                             charging = (sup / "status").read_text(encoding="utf-8").strip().lower() == "charging"
+        elif sys.platform == "darwin":
+            out = subprocess.check_output(["pmset", "-g", "batt"], text=True, timeout=2.0)
+            is_plugged = "AC Power" in out
+            m = re.search(r"(\d+)%", out)
+            if m:
+                has_battery = True
+                pct = int(m.group(1))
+                charging = ("charging;" in out.lower()) and ("discharging" not in out.lower())
     except Exception:
         pass
     return {

@@ -16,7 +16,7 @@
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF4D1C",
-      "size_mb": 192.3,
+      "size_mb": 93.8,
       "architecture": "5-Crop 20-Channel SRNet + ConvNeXt-Base Fusion",
       "tagline": "local AI Image classifier",
       "description": "Our flagship first-party AI image classifier. Extracts 20 low-level forensic signal channels across 5 spatial crops fused with a ConvNeXt-Base semantic backbone.",
@@ -40,21 +40,22 @@
           "required": true
         },
         {
-          "type": "weights_pt",
-          "relative_path": "native/classifiers/fvf_heimdall_02_best.pt",
-          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_02_best.pt",
-          "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_heimdall_02_best.pt",
-          "required": true
-        },
-        {
           "type": "weights_onnx_int8",
           "relative_path": "native/classifiers/fvf_heimdall_02_int8.onnx",
           "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_02_int8.onnx",
           "fallback_url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_02_int8.onnx",
-          "required": false
+          "required": true
+        },
+        {
+          "type": "weights_pt",
+          "relative_path": "native/classifiers/fvf_heimdall_02_best.pt",
+          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_02_best.pt",
+          "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_heimdall_02_best.pt",
+          "required": false,
+          "fallback_weight": true
         }
       ],
-      "download_size": "192 MB",
+      "download_size": "94 MB",
       "ram_size": "1.2 GB VRAM / RAM",
       "recommended": false
     },
@@ -69,7 +70,7 @@
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF2E00",
-      "size_mb": 207.5,
+      "size_mb": 101.2,
       "architecture": "5-Crop 24-Channel FFT + ForensicNeXt + ConvNeXt-Base Fusion",
       "tagline": "24-Ch FFT + ForensicNeXt AI Image Classifier",
       "description": "Our next-generation AI image classifier. Extracts 24 forensic channels including 2D Fast Fourier Transform (FFT) spectral log-magnitude, high-pass residual, chrominance spectrum, and directional grid harmonics, fused with a 14.5M parameter ForensicNeXt backbone and ConvNeXt-V2 Base semantic stream.",
@@ -93,21 +94,22 @@
           "required": true
         },
         {
-          "type": "weights_pt",
-          "relative_path": "native/classifiers/fvf_heimdall_03_best.pt",
-          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_03_best.pt",
-          "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_heimdall_03_best.pt",
-          "required": true
-        },
-        {
           "type": "weights_onnx_int8",
           "relative_path": "native/classifiers/fvf_heimdall_03_int8.onnx",
           "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_03_int8.onnx",
           "fallback_url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_03_int8.onnx",
-          "required": false
+          "required": true
+        },
+        {
+          "type": "weights_pt",
+          "relative_path": "native/classifiers/fvf_heimdall_03_best.pt",
+          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_03_best.pt",
+          "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_heimdall_03_best.pt",
+          "required": false,
+          "fallback_weight": true
         }
       ],
-      "download_size": "207 MB",
+      "download_size": "101 MB",
       "ram_size": "1.4 GB VRAM / RAM",
       "recommended": false
     },
@@ -123,10 +125,10 @@
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF0055",
-      "size_mb": 198.3,
+      "size_mb": 116.2,
       "architecture": "Quad-Stream 24-Ch FFT + ForensicNeXt + Intrinsic Structural Grouping + AFPL Loss",
       "tagline": "Calibrated Anti-False-Positive AI Detector",
-      "description": "FvF Heimdall 4.1 (v4.1.0, Epoch 13) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and community misclassification reports. Achieves 98.74% AUC, 95.31% balanced accuracy, and 3.66% FPR on the 3,929-image unseen pro-photo holdout @ 75% threshold.",
+      "description": "FvF Heimdall 4.1 (v4.1.0, Epoch 13) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and community misclassification reports. Runs INT8 ONNX-first with automatic PyTorch fallback.",
       "files": [
         {
           "type": "classifier_py",
@@ -147,15 +149,23 @@
           "required": true
         },
         {
+          "type": "weights_onnx_int8",
+          "relative_path": "native/classifiers/fvf_heimdall_04_b_int8.onnx",
+          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_b_int8.onnx",
+          "fallback_url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_b_int8.onnx",
+          "required": true
+        },
+        {
           "type": "weights_pt",
           "relative_path": "native/classifiers/fvf_heimdall_04_b_best.pt",
           "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_b_best.pt",
           "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_heimdall_04_b_best.pt",
-          "required": true
+          "required": false,
+          "fallback_weight": true
         }
       ],
-      "download_size": "198 MB",
-      "ram_size": "1.5 GB VRAM / RAM"
+      "download_size": "116 MB",
+      "ram_size": "1.2 GB VRAM / RAM"
     },
     {
       "id": "res_net50_spider",
@@ -168,7 +178,7 @@
       "label": "Spider",
       "default_threshold": 0.75,
       "default_color": "#FFB020",
-      "size_mb": 90.0,
+      "size_mb": 22.6,
       "architecture": "ResNet-50 Binary Vision Classifier",
       "tagline": "Detects spiders",
       "description": "Demonstrates that Fire vs Fire can classify any visual concept—not just AI! This model detects real and illustrated spiders on web pages so they are blurred automatically before you see them. Note: This model detects spiders, NOT AI-generated content.",
@@ -180,21 +190,22 @@
           "required": true
         },
         {
-          "type": "weights_pt",
-          "relative_path": "native/classifiers/spider_detector_resnet50.pt",
-          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/spider_detector_resnet50.pt",
-          "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/spider_detector_resnet50.pt",
-          "required": true
-        },
-        {
           "type": "weights_onnx_int8",
           "relative_path": "native/classifiers/spider_detector_resnet50_int8.onnx",
           "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/spider_detector_resnet50_int8.onnx",
           "fallback_url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/spider_detector_resnet50_int8.onnx",
-          "required": false
+          "required": true
+        },
+        {
+          "type": "weights_pt",
+          "relative_path": "native/classifiers/spider_detector_resnet50.pt",
+          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/spider_detector_resnet50.pt",
+          "fallback_url": "https://media.githubusercontent.com/media/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/spider_detector_resnet50.pt",
+          "required": false,
+          "fallback_weight": true
         }
       ],
-      "download_size": "90 MB",
+      "download_size": "23 MB",
       "ram_size": "450 MB VRAM / RAM"
     },
     {
@@ -369,14 +380,27 @@
       "ram_size": "500 MB RAM"
     }
   ],
-  "host_version": "2.3.0",
-  "release_notes": "FvF v2.3.0: Unified FvF Mímir 3 text classifier (Weight-Only INT8 ONNX), per-classifier suggested category thresholds, and context-aware feed vs. article DOM grouping.",
+  "host_version": "2.4.0",
+  "release_notes": "FvF v2.4.0: Full macOS (Apple Silicon & Intel) Native Host support, FvF Heimdall 4.1 INT8 ONNX export, ONNX-first inference with PyTorch fallback, and instant streamed replacement images.",
   "host_files": [
+    "Install-FireVsFire-NativeHost.command",
+    "Uninstall-FireVsFire-NativeHost.command",
+    "native/install-macos.sh",
+    "native/uninstall-macos.sh",
+    "native/run_host.sh",
     "native/echo_host_V2.py",
+    "native/host_ipc.py",
+    "native/content_cache.py",
+    "native/image_library_manager.py",
     "native/model_registry.py",
     "native/official_models.json",
+    "native/bellows_ethics.py",
+    "native/bellows_trainer.py",
+    "native/bellows_host_handlers.py",
     "native/classifiers/base_classifier.py",
     "native/classifiers/_heimdall_arch.py",
+    "native/classifiers/_heimdall_base.py",
+    "native/classifiers/Resnet50_spider.py",
     "native/classifiers/mimir_extractor.py"
   ]
 }

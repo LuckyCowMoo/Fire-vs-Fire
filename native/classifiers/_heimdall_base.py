@@ -98,20 +98,60 @@ class HeimdallBaseClassifier(BaseClassifier):
             self._log(f"Failed to import core libraries: {exc}")
             return False
 
+    def _find_onnx_candidates(self) -> List[Path]:
+        candidates: List[Path] = []
+        seen: Set[Path] = set()
+        if self.model_path:
+            mp = Path(self.model_path)
+            if mp.suffix.lower() == ".onnx" and mp.is_file():
+                resolved = mp.resolve()
+                candidates.append(mp)
+                seen.add(resolved)
+        here = Path(__file__).resolve().parent
+        for filename in self.CHECKPOINT_CANDIDATES:
+            if not filename.lower().endswith(".onnx"):
+                continue
+            cand = here / filename
+            if cand.is_file() and cand.resolve() not in seen:
+                candidates.append(cand)
+                seen.add(cand.resolve())
+        return candidates
+
+    def _find_pt_candidates(self) -> List[Path]:
+        candidates: List[Path] = []
+        seen: Set[Path] = set()
+        if self.model_path:
+            mp = Path(self.model_path)
+            if mp.suffix.lower() == ".pt" and mp.is_file():
+                resolved = mp.resolve()
+                candidates.append(mp)
+                seen.add(resolved)
+        here = Path(__file__).resolve().parent
+        repo_root = here.parents[1]
+        for filename in self.CHECKPOINT_CANDIDATES:
+            if not filename.lower().endswith(".pt"):
+                continue
+            cand = here / filename
+            if cand.is_file() and cand.resolve() not in seen:
+                candidates.append(cand)
+                seen.add(cand.resolve())
+        for subdir in self.LEGACY_CHECKPOINT_SUBDIRS:
+            cand = repo_root / "checkpoints" / subdir / "best_inference_fp16.pt"
+            if cand.is_file() and cand.resolve() not in seen:
+                candidates.append(cand)
+                seen.add(cand.resolve())
+        return candidates
+
     def _find_checkpoint(self) -> Optional[Path]:
         if self.model_path and Path(self.model_path).exists():
             return Path(self.model_path)
 
-        here = Path(__file__).resolve().parent
-        repo_root = here.parents[1]
-        for filename in self.CHECKPOINT_CANDIDATES:
-            candidate = here / filename
-            if candidate.is_file():
-                return candidate
-        for subdir in self.LEGACY_CHECKPOINT_SUBDIRS:
-            candidate = repo_root / "checkpoints" / subdir / "best_inference_fp16.pt"
-            if candidate.is_file():
-                return candidate
+        onnx_cands = self._find_onnx_candidates()
+        if onnx_cands:
+            return onnx_cands[0]
+        pt_cands = self._find_pt_candidates()
+        if pt_cands:
+            return pt_cands[0]
         return None
 
     def _setup_device(self) -> None:
@@ -169,24 +209,70 @@ class HeimdallBaseClassifier(BaseClassifier):
         self._device_info = {"device": "cpu", "name": "CPU (Multithreaded SIMD)", "backend": "CPU"}
         self._log("Using CPU (Multithreaded SIMD, 1-crop mode)")
 
+    def _make_onnx_dummy_feed(self, session: Any) -> Dict[str, Any]:
+        np = self.np
+        s = int(self._image_size or 256)
+        dummy_feed: Dict[str, Any] = {}
+        for inp in session.get_inputs():
+            name = inp.name
+            if name == "global_rgb":
+                dummy_feed[name] = np.zeros((1, 3, s, s), dtype=np.float32)
+            elif name == "forensic_3crops_24ch":
+                dummy_feed[name] = np.zeros((1, 3, 24, s, s), dtype=np.float32)
+            elif name == "forensic_24ch":
+                dummy_feed[name] = np.zeros((1, 24, s, s), dtype=np.float32)
+            elif name == "native_rgb":
+                shape = getattr(inp, "shape", ())
+                if len(shape) == 5:
+                    k_dim = shape[1] if isinstance(shape[1], int) and shape[1] > 0 else 5
+                    dummy_feed[name] = np.zeros((1, k_dim, 3, s, s), dtype=np.float32)
+                else:
+                    dummy_feed[name] = np.zeros((1, 3, s, s), dtype=np.float32)
+            else:
+                shape = [d if isinstance(d, int) and d > 0 else 1 for d in getattr(inp, "shape", (1,))]
+                dummy_feed[name] = np.zeros(tuple(shape), dtype=np.float32)
+        return dummy_feed
+
+    def _create_verified_onnx_session(self, onnx_path: Path, providers: List[str], opts: Optional[List[Dict[str, Any]]] = None) -> Any:
+        import onnxruntime as ort
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if opts:
+            try:
+                session = ort.InferenceSession(
+                    str(onnx_path), sess_options=sess_opts, providers=providers, provider_options=opts
+                )
+            except Exception:
+                session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
+        else:
+            session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
+
+        # Verify actual execution works with a 1-sample dummy pass (guards against kernel failures on first run)
+        session.run(None, self._make_onnx_dummy_feed(session))
+        return session
+
     def _try_load_onnx(self, onnx_path: Path) -> bool:
         try:
             import onnxruntime as ort
 
             avail = ort.get_available_providers()
             preferred = BaseClassifier.get_preferred_onnx_providers()
-            chosen = [p for p in preferred if p in avail] or avail
+            chosen = [p for p in preferred if p in avail] or ["CPUExecutionProvider"]
             opts = BaseClassifier.get_onnx_provider_options(chosen)
-            sess_opts = ort.SessionOptions()
-            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            session = None
             try:
-                self.ort_session = ort.InferenceSession(
-                    str(onnx_path), sess_options=sess_opts, providers=chosen, provider_options=opts
-                )
-            except Exception:
-                self.ort_session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=chosen)
+                session = self._create_verified_onnx_session(onnx_path, chosen, opts)
+            except Exception as ep_exc:
+                if chosen != ["CPUExecutionProvider"]:
+                    self._log(f"ONNX provider {chosen} failed ({ep_exc}); retrying CPUExecutionProvider")
+                    session = self._create_verified_onnx_session(onnx_path, ["CPUExecutionProvider"], None)
+                else:
+                    raise
 
+            self.ort_session = session
             active_ep = self.ort_session.get_providers()[0]
+            self.device = self.torch.device("cpu")
             self._device_info = {
                 "device": active_ep,
                 "name": f"ONNX Runtime ({active_ep})",
@@ -206,31 +292,11 @@ class HeimdallBaseClassifier(BaseClassifier):
             self._log(f"Loaded ONNX model {onnx_path.name} via {active_ep} ({self._num_crops}-crop mode)")
             return True
         except Exception as exc:
+            self.ort_session = None
             self._log(f"ONNX load skipped/failed ({exc}); falling back to PyTorch")
             return False
 
-    def load_model(self) -> Tuple[bool, Optional[str]]:
-        if self._is_loaded:
-            return True, None
-        if not self._ensure_imports():
-            return False, "import_failed"
-
-        ckpt_path = self._find_checkpoint()
-        if ckpt_path is None:
-            fallback_name = self.CHECKPOINT_CANDIDATES[-1] if self.CHECKPOINT_CANDIDATES else "checkpoint.pt"
-            return False, f"{self.MODEL_NAME} checkpoint not found (place {fallback_name} in native/classifiers/)"
-
-        if ckpt_path.suffix.lower() == ".onnx":
-            if self._try_load_onnx(ckpt_path):
-                return True, None
-            return False, "onnx_load_failed"
-        elif not self.torch.cuda.is_available():
-            onnx_names = [n for n in self.CHECKPOINT_CANDIDATES if n.endswith(".onnx")]
-            candidates = [ckpt_path.with_name(n) for n in onnx_names] + [ckpt_path.with_suffix(".onnx")]
-            for candidate in candidates:
-                if candidate.is_file() and self._try_load_onnx(candidate):
-                    return True, None
-
+    def _load_pytorch_checkpoint(self, ckpt_path: Path) -> Tuple[bool, Optional[str]]:
         self._setup_device()
 
         try:
@@ -295,8 +361,32 @@ class HeimdallBaseClassifier(BaseClassifier):
             )
             return True, None
         except Exception as exc:
-            self._log(f"Failed to load {self.MODEL_NAME} model: {exc}")
+            self._log(f"Failed to load {self.MODEL_NAME} PyTorch checkpoint: {exc}")
             return False, f"load_failed: {exc}"
+
+    def load_model(self) -> Tuple[bool, Optional[str]]:
+        if self._is_loaded:
+            return True, None
+        if not self._ensure_imports():
+            return False, "import_failed"
+
+        onnx_cands = self._find_onnx_candidates()
+        for onnx_cand in onnx_cands:
+            if self._try_load_onnx(onnx_cand):
+                return True, None
+
+        pt_cands = self._find_pt_candidates()
+        last_err: Optional[str] = None
+        for pt_cand in pt_cands:
+            ok, err = self._load_pytorch_checkpoint(pt_cand)
+            if ok:
+                return True, None
+            last_err = err
+
+        if not onnx_cands and not pt_cands:
+            fallback_name = self.CHECKPOINT_CANDIDATES[-1] if self.CHECKPOINT_CANDIDATES else "checkpoint.pt"
+            return False, f"{self.MODEL_NAME} checkpoint not found (place {fallback_name} in native/classifiers/)"
+        return False, last_err or "load_failed"
 
     def _prepare_pair_gpu(self, img: Any) -> Tuple[Any, Any]:
         """Hardware-adaptive image preprocessor executing directly on target device."""
@@ -406,34 +496,65 @@ class HeimdallBaseClassifier(BaseClassifier):
 
         try:
             if self.ort_session is not None:
-                input_names = [inp.name for inp in self.ort_session.get_inputs()]
-                feed_dict: Dict[str, Any] = {}
-                if "global_rgb" in input_names:
-                    feed_dict["global_rgb"] = glob_rgb.cpu().numpy().astype(self.np.float32)
+                try:
+                    input_names = [inp.name for inp in self.ort_session.get_inputs()]
+                    feed_dict: Dict[str, Any] = {}
+                    if "global_rgb" in input_names:
+                        feed_dict["global_rgb"] = glob_rgb.cpu().numpy().astype(self.np.float32)
 
-                if "forensic_3crops_24ch" in input_names:
-                    with self.torch.no_grad():
-                        if nat_rgb.dim() == 5:
-                            b, k, c, h, w = nat_rgb.shape
-                            flat_crops = nat_rgb.reshape(b * k, c, h, w)
-                            ch24_flat = self._get_extractor()(flat_crops)
-                            ch24 = ch24_flat.reshape(b, k, 24, h, w)
+                    if "forensic_3crops_24ch" in input_names:
+                        with self.torch.no_grad():
+                            if nat_rgb.dim() == 5:
+                                b, k, c, h, w = nat_rgb.shape
+                                flat_crops = nat_rgb.reshape(b * k, c, h, w)
+                                ch24_flat = self._get_extractor()(flat_crops)
+                                ch24 = ch24_flat.reshape(b, k, 24, h, w)
+                            else:
+                                ch24_single = self._get_extractor()(nat_rgb).unsqueeze(1)
+                                ch24 = ch24_single.repeat(1, 3, 1, 1, 1)
+                        feed_dict["forensic_3crops_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
+                    elif "forensic_24ch" in input_names:
+                        with self.torch.no_grad():
+                            crop_single = nat_rgb[:, 0] if nat_rgb.dim() == 5 else nat_rgb
+                            ch24 = self._get_extractor()(crop_single)
+                        feed_dict["forensic_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
+                    elif "native_rgb" in input_names:
+                        feed_dict["native_rgb"] = nat_rgb.cpu().numpy().astype(self.np.float32)
+
+                    try:
+                        logits_np = self.ort_session.run(None, feed_dict)[0]
+                    except Exception as run_exc:
+                        active_ep = self.ort_session.get_providers()[0]
+                        if active_ep != "CPUExecutionProvider" and self.model_path and str(self.model_path).lower().endswith(".onnx"):
+                            self._log(f"ONNX runtime {active_ep} failed ({run_exc}); switching to CPUExecutionProvider")
+                            self.ort_session = self._create_verified_onnx_session(
+                                Path(self.model_path), ["CPUExecutionProvider"], None
+                            )
+                            self._device_info = {
+                                "device": "CPUExecutionProvider",
+                                "name": "ONNX Runtime (CPUExecutionProvider)",
+                                "backend": "CPU",
+                            }
+                            logits_np = self.ort_session.run(None, feed_dict)[0]
                         else:
-                            ch24_single = self._get_extractor()(nat_rgb).unsqueeze(1)
-                            ch24 = ch24_single.repeat(1, 3, 1, 1, 1)
-                    feed_dict["forensic_3crops_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
-                elif "forensic_24ch" in input_names:
-                    with self.torch.no_grad():
-                        crop_single = nat_rgb[:, 0] if nat_rgb.dim() == 5 else nat_rgb
-                        ch24 = self._get_extractor()(crop_single)
-                    feed_dict["forensic_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
-                elif "native_rgb" in input_names:
-                    feed_dict["native_rgb"] = nat_rgb.cpu().numpy().astype(self.np.float32)
+                            raise
 
-                logits_np = self.ort_session.run(None, feed_dict)[0]
-                logits = self.torch.from_numpy(logits_np)
-                probs = self.torch.softmax(logits, dim=-1)[:, self._ai_class_index]
-                return [float(x) for x in probs.tolist()]
+                    logits = self.torch.from_numpy(logits_np)
+                    probs = self.torch.softmax(logits, dim=-1)[:, self._ai_class_index]
+                    return [float(x) for x in probs.tolist()]
+                except Exception as ort_exc:
+                    pt_cands = self._find_pt_candidates()
+                    if not pt_cands:
+                        raise
+                    self._log(f"ONNX inference failed ({ort_exc}); falling back to PyTorch {pt_cands[0].name}")
+                    self.ort_session = None
+                    ok, _ = self._load_pytorch_checkpoint(pt_cands[0])
+                    if not ok:
+                        raise
+                    glob_rgb = glob_rgb.to(self.device)
+                    nat_rgb = nat_rgb.to(self.device)
+                    if nat_rgb.dim() == 5 and self._num_crops == 1:
+                        nat_rgb = nat_rgb[:, 0]
 
             all_probs: List[float] = []
             mb = max(1, self._gpu_micro_batch_size)

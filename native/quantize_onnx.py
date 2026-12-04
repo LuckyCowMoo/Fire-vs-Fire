@@ -13,6 +13,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 try:
     from onnxruntime.quantization import quantize_dynamic, QuantType
@@ -55,11 +56,186 @@ def quantize_model(input_path: Path, output_path: Optional[Path] = None, weight_
         return False
 
 
+def export_heimdall_04_b_onnx(classifiers_dir: Optional[Path] = None) -> bool:
+    """Export `fvf_heimdall_04_b_best.pt` to FP32 ONNX and INT8 ONNX, and verify parity."""
+    import numpy as np
+    import onnx
+    import onnxruntime as ort
+    import torch
+
+    here = classifiers_dir or (Path(__file__).resolve().parent / "classifiers")
+    pt_path = here / "fvf_heimdall_04_b_best.pt"
+    fp32_path = here / "fvf_heimdall_04_b_best.onnx"
+    int8_path = here / "fvf_heimdall_04_b_int8.onnx"
+
+    if not pt_path.is_file():
+        print(f"[ERROR] Heimdall 4.1 checkpoint not found: {pt_path}")
+        return False
+
+    if str(here) not in sys.path:
+        sys.path.insert(0, str(here))
+    from _heimdall_arch import ForensicChannelExtractor24, FvfAresModel
+
+    print(f"[Export] Loading checkpoint: {pt_path}")
+    ckpt = torch.load(pt_path, map_location="cpu", weights_only=False)
+    backbone_name = ckpt.get("backbone_name", "convnextv2_base") if isinstance(ckpt, dict) else "convnextv2_base"
+    img_size = int(ckpt.get("image_size", 256)) if isinstance(ckpt, dict) else 256
+    ai_idx = int(ckpt.get("ai_class_index", 1)) if isinstance(ckpt, dict) else 1
+    state = ckpt.get("model_state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+    has_crops = int(ckpt.get("num_crops", 5)) if isinstance(ckpt, dict) else 5
+
+    model = FvfAresModel(
+        backbone_name=backbone_name,
+        pretrained=False,
+        num_crops=max(1, has_crops),
+        use_forensicnext=True,
+        use_genre_branch=True,
+    )
+    clean_state = {
+        k: (v.float() if hasattr(v, "is_floating_point") and v.is_floating_point() else v)
+        for k, v in state.items()
+    }
+    model.load_state_dict(clean_state, strict=False)
+    model.eval()
+
+    class _HeimdallOnnxExportWrapper(torch.nn.Module):
+        def __init__(self, ares_model: FvfAresModel):
+            super().__init__()
+            self.m = ares_model
+
+        def forward(self, global_rgb: torch.Tensor, forensic_3crops_24ch: torch.Tensor) -> torch.Tensor:
+            rgb_norm = (global_rgb - self.m.rgb_mean) / self.m.rgb_std
+            sem_feat = self.m.semantic_backbone(rgb_norm)
+            if sem_feat.dim() > 2:
+                sem_feat = sem_feat.mean(dim=(-2, -1))
+            sem_feat = self.m.semantic_norm(sem_feat)
+
+            b, k, c, h, w = forensic_3crops_24ch.shape
+            flat_ch24 = forensic_3crops_24ch.reshape(b * k, c, h, w)
+            crop_feats = self.m.forensic_backbone(flat_ch24).reshape(b, k, -1)
+            for_feat = self.m.multi_crop_aggregator(crop_feats)
+
+            genre_inputs = None
+            if self.m.use_genre_branch and self.m.genre_branch is not None and self.m.genre_enabled:
+                genre_inputs, _, _ = self.m.genre_branch(global_rgb)
+
+            return self.m._fuse_and_classify(sem_feat, for_feat, genre_inputs=genre_inputs)
+
+    wrapper = _HeimdallOnnxExportWrapper(model).eval()
+    extractor = ForensicChannelExtractor24(standardize_forensic=True).eval()
+
+    torch.manual_seed(42)
+    dummy_g = torch.rand(1, 3, img_size, img_size, dtype=torch.float32)
+    dummy_n = torch.rand(1, 3, 3, img_size, img_size, dtype=torch.float32)
+    with torch.no_grad():
+        dummy_ch24 = extractor(dummy_n.reshape(3, 3, img_size, img_size)).reshape(1, 3, 24, img_size, img_size)
+        pt_logits = model(dummy_g, dummy_n).numpy()
+        wrap_logits = wrapper(dummy_g, dummy_ch24).numpy()
+
+    wrap_diff = float(np.max(np.abs(pt_logits - wrap_logits)))
+    print(f"[Export] Wrapper vs PyTorch 3-crop max logit diff: {wrap_diff:.6f}")
+
+    # Clean up any leftover external data files
+    for stale in (fp32_path, Path(str(fp32_path) + ".data"), int8_path, Path(str(int8_path) + ".data")):
+        if stale.exists():
+            stale.unlink()
+
+    t0 = time.time()
+    torch.onnx.export(
+        wrapper,
+        (dummy_g, dummy_ch24),
+        str(fp32_path),
+        input_names=["global_rgb", "forensic_3crops_24ch"],
+        output_names=["logits"],
+        dynamic_axes={
+            "global_rgb": {0: "batch_size"},
+            "forensic_3crops_24ch": {0: "batch_size"},
+            "logits": {0: "batch_size"},
+        },
+        opset_version=17,
+        do_constant_folding=True,
+        dynamo=False,
+    )
+    # Ensure self-contained single .onnx binary with zero external .data sidecar
+    fp32_data_sidecar = Path(str(fp32_path) + ".data")
+    if fp32_data_sidecar.exists():
+        m_fp32 = onnx.load(str(fp32_path), load_external_data=True)
+        onnx.save_model(m_fp32, str(fp32_path), save_as_external_data=False)
+        fp32_data_sidecar.unlink(missing_ok=True)
+    print(f"[Export] Exported FP32 ONNX in {time.time() - t0:.2f}s ({fp32_path.stat().st_size / (1024 * 1024):.1f} MB)")
+
+    t1 = time.time()
+    quantized_ok = False
+    try:
+        from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
+
+        q = MatMulNBitsQuantizer(
+            model=onnx.load(str(fp32_path)),
+            bits=8,
+            block_size=64,
+            is_symmetric=True,
+            accuracy_level=4,
+        )
+        q.process()
+        q.model.save_model_to_file(str(int8_path))
+        quantized_ok = True
+        print("[Quantize] Used MatMulNBitsQuantizer (8-bit block quantization)")
+    except Exception as q_exc:
+        print(f"[Quantize] MatMulNBitsQuantizer unavailable ({q_exc}); using dynamic INT8 MatMul/Gemm quantization")
+        quantize_dynamic(
+            model_input=str(fp32_path),
+            model_output=str(int8_path),
+            weight_type=QuantType.QUInt8,
+            per_channel=True,
+            reduce_range=False,
+            op_types_to_quantize=["MatMul", "Gemm"],
+        )
+        quantized_ok = True
+    if not quantized_ok or not int8_path.is_file():
+        print("[ERROR] Quantization did not produce output file.")
+        return False
+    int8_data_sidecar = Path(str(int8_path) + ".data")
+    if int8_data_sidecar.exists():
+        m_int8 = onnx.load(str(int8_path), load_external_data=True)
+        onnx.save_model(m_int8, str(int8_path), save_as_external_data=False)
+        int8_data_sidecar.unlink(missing_ok=True)
+    print(f"[Quantize] Quantized INT8 ONNX in {time.time() - t1:.2f}s ({int8_path.stat().st_size / (1024 * 1024):.1f} MB)")
+
+    # Parity verification in ONNX Runtime CPUExecutionProvider across 2 random samples
+    sess = ort.InferenceSession(str(int8_path), providers=["CPUExecutionProvider"])
+    test_g = torch.rand(2, 3, img_size, img_size, dtype=torch.float32)
+    test_n = torch.rand(2, 3, 3, img_size, img_size, dtype=torch.float32)
+    with torch.no_grad():
+        test_ch24 = extractor(test_n.reshape(6, 3, img_size, img_size)).reshape(2, 3, 24, img_size, img_size)
+        pt_probs = torch.softmax(model(test_g, test_n), dim=-1)[:, ai_idx].numpy()
+
+    ort_logits = sess.run(
+        None,
+        {
+            "global_rgb": test_g.numpy().astype(np.float32),
+            "forensic_3crops_24ch": test_ch24.numpy().astype(np.float32),
+        },
+    )[0]
+    ort_probs = torch.softmax(torch.from_numpy(ort_logits), dim=-1)[:, ai_idx].numpy()
+    mean_prob_diff = float(np.mean(np.abs(pt_probs - ort_probs)))
+    max_prob_diff = float(np.max(np.abs(pt_probs - ort_probs)))
+    print(f"[Verify] PyTorch vs INT8 ONNX prob diff: mean={mean_prob_diff:.5f}, max={max_prob_diff:.5f}")
+    if mean_prob_diff > 0.03:
+        print(f"[ERROR] Mean probability drift {mean_prob_diff:.5f} exceeded 0.03")
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description="Quantize Fire vs Fire ONNX models to INT8.")
     parser.add_argument("--model", type=str, help="Path to input .onnx model")
     parser.add_argument("--output", type=str, default=None, help="Path for quantized .onnx output")
+    parser.add_argument("--export-heimdall04b", action="store_true", help="Export and quantize fvf_heimdall_04_b_best.pt")
     args = parser.parse_args()
+
+    if args.export_heimdall04b:
+        ok = export_heimdall_04_b_onnx()
+        sys.exit(0 if ok else 1)
 
     if args.model:
         quantize_model(Path(args.model), Path(args.output) if args.output else None)

@@ -44,9 +44,7 @@ class ResNet50SpiderClassifier(BaseClassifier):
             "name": "Not loaded",
             "backend": "N/A",
         }
-
-        if self.model_path is None:
-            self.model_path = Path(__file__).resolve().parent / "spider_detector_resnet50.pt"
+        self.model_path = model_path
 
     def _log(self, message: str) -> None:
         try:
@@ -85,24 +83,81 @@ class ResNet50SpiderClassifier(BaseClassifier):
                     return self.head(x)
 
             self._SpiderResNet50 = SpiderResNet50
+            self._preprocess = transforms.Compose([
+                transforms.Resize((224, 224)),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ])
             return True
         except Exception as exc:
             self._log(f"[ResNet50Spider] Failed to import libraries: {exc}")
             return False
 
+    def _find_onnx_candidates(self) -> List[Path]:
+        candidates: List[Path] = []
+        seen: Set[Path] = set()
+        search_dirs: List[Path] = []
+        if self.model_path:
+            mp = Path(self.model_path)
+            if mp.suffix.lower() == ".onnx" and mp.is_file():
+                candidates.append(mp)
+                seen.add(mp.resolve())
+            search_dirs.append(mp.parent)
+        search_dirs.append(Path(__file__).resolve().parent)
+        for base_dir in search_dirs:
+            for cand in (base_dir / "spider_detector_resnet50_int8.onnx", base_dir / "spider_detector_resnet50.onnx"):
+                if cand.is_file() and cand.resolve() not in seen:
+                    candidates.append(cand)
+                    seen.add(cand.resolve())
+        return candidates
+
+    def _find_pt_candidates(self) -> List[Path]:
+        candidates: List[Path] = []
+        seen: Set[Path] = set()
+        if self.model_path:
+            mp = Path(self.model_path)
+            if mp.suffix.lower() == ".pt" and mp.is_file():
+                candidates.append(mp)
+                seen.add(mp.resolve())
+        here = Path(__file__).resolve().parent
+        pt_cand = here / "spider_detector_resnet50.pt"
+        if pt_cand.is_file() and pt_cand.resolve() not in seen:
+            candidates.append(pt_cand)
+            seen.add(pt_cand.resolve())
+        return candidates
+
     def _find_checkpoint(self) -> Optional[Path]:
         if self.model_path and Path(self.model_path).exists():
             return Path(self.model_path)
-        here = Path(__file__).resolve().parent
-        candidates = [
-            here / "spider_detector_resnet50_int8.onnx",
-            here / "spider_detector_resnet50.onnx",
-            here / "spider_detector_resnet50.pt",
-        ]
-        for p in candidates:
-            if p.is_file():
-                return p
+        onnx_cands = self._find_onnx_candidates()
+        if onnx_cands:
+            return onnx_cands[0]
+        pt_cands = self._find_pt_candidates()
+        if pt_cands:
+            return pt_cands[0]
         return None
+
+    def _create_verified_onnx_session(
+        self, onnx_path: Path, providers: List[str], opts: Optional[List[Dict[str, Any]]] = None
+    ) -> Any:
+        import numpy as np
+        import onnxruntime as ort
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if opts:
+            try:
+                session = ort.InferenceSession(
+                    str(onnx_path), sess_options=sess_opts, providers=providers, provider_options=opts
+                )
+            except Exception:
+                session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
+        else:
+            session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
+
+        inp_name = session.get_inputs()[0].name
+        session.run(None, {inp_name: np.zeros((1, 3, 224, 224), dtype=np.float32)})
+        return session
 
     def _try_load_onnx(self, onnx_path: Path) -> bool:
         try:
@@ -110,15 +165,21 @@ class ResNet50SpiderClassifier(BaseClassifier):
 
             avail = ort.get_available_providers()
             preferred = BaseClassifier.get_preferred_onnx_providers()
-            chosen = [p for p in preferred if p in avail] or avail
+            chosen = [p for p in preferred if p in avail] or ["CPUExecutionProvider"]
             opts = BaseClassifier.get_onnx_provider_options(chosen)
-            sess_opts = ort.SessionOptions()
-            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             try:
-                self.ort_session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=chosen, provider_options=opts)
-            except Exception:
-                self.ort_session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=chosen)
+                self.ort_session = self._create_verified_onnx_session(onnx_path, chosen, opts)
+            except Exception as ep_exc:
+                if chosen != ["CPUExecutionProvider"]:
+                    self._log(f"ONNX provider {chosen} failed ({ep_exc}); retrying CPUExecutionProvider")
+                    self.ort_session = self._create_verified_onnx_session(
+                        onnx_path, ["CPUExecutionProvider"], None
+                    )
+                else:
+                    raise
+
             active_ep = self.ort_session.get_providers()[0]
+            self.device = self.torch.device("cpu")
             self._device_info = {
                 "device": active_ep,
                 "name": f"ONNX Runtime ({active_ep})",
@@ -129,6 +190,7 @@ class ResNet50SpiderClassifier(BaseClassifier):
             self._log(f"Loaded ONNX model {onnx_path.name} via {active_ep}")
             return True
         except Exception as exc:
+            self.ort_session = None
             self._log(f"ONNX load skipped/failed ({exc}); falling back to PyTorch")
             return False
 
@@ -197,30 +259,14 @@ class ResNet50SpiderClassifier(BaseClassifier):
     def get_supported_modalities(self) -> Set[str]:
         return {"image"}
 
-    def load_model(self) -> Tuple[bool, Optional[str]]:
-        if self._is_loaded:
-            return True, None
-
-        if not self._ensure_imports():
-            return False, "import_failed"
-
-        ckpt_path = self._find_checkpoint()
-        if ckpt_path is None:
-            return False, f"Spider ResNet-50 checkpoint not found: {self.model_path}"
-
-        # If ONNX file exists and CUDA is not active, run hardware accelerated via ONNX Runtime
-        if ckpt_path.suffix.lower() == ".onnx" or (not self.torch.cuda.is_available() and ckpt_path.with_suffix(".onnx").is_file()):
-            onnx_file = ckpt_path if ckpt_path.suffix.lower() == ".onnx" else ckpt_path.with_suffix(".onnx")
-            if self._try_load_onnx(onnx_file):
-                return True, None
-
-        self.model_path = ckpt_path
+    def _load_pytorch_checkpoint(self, pt_path: Path) -> Tuple[bool, Optional[str]]:
+        self.model_path = pt_path
         try:
             self._setup_device()
 
             model = self._SpiderResNet50(self.models, self.nn)
 
-            checkpoint = self.torch.load(self.model_path, map_location="cpu")
+            checkpoint = self.torch.load(self.model_path, map_location="cpu", weights_only=False)
             if isinstance(checkpoint, dict):
                 if "model_state_dict" in checkpoint:
                     state = checkpoint["model_state_dict"]
@@ -243,18 +289,35 @@ class ResNet50SpiderClassifier(BaseClassifier):
 
             self.model = model
             self._is_loaded = True
-
-            self._preprocess = self.transforms.Compose([
-                self.transforms.Resize((224, 224)),
-                self.transforms.ToTensor(),
-                self.transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-            ])
-
-            self._log(f"[ResNet50Spider] Loaded model from: {self.model_path}")
+            self._log(f"[ResNet50Spider] Loaded PyTorch model from: {self.model_path}")
             return True, None
         except Exception as exc:
             self._log(f"[ResNet50Spider] Failed to load model: {exc}")
             return False, "load_failed"
+
+    def load_model(self) -> Tuple[bool, Optional[str]]:
+        if self._is_loaded:
+            return True, None
+
+        if not self._ensure_imports():
+            return False, "import_failed"
+
+        onnx_cands = self._find_onnx_candidates()
+        for onnx_cand in onnx_cands:
+            if self._try_load_onnx(onnx_cand):
+                return True, None
+
+        pt_cands = self._find_pt_candidates()
+        last_err: Optional[str] = None
+        for pt_cand in pt_cands:
+            ok, err = self._load_pytorch_checkpoint(pt_cand)
+            if ok:
+                return True, None
+            last_err = err
+
+        if not onnx_cands and not pt_cands:
+            return False, "Spider ResNet-50 checkpoint not found"
+        return False, last_err or "load_failed"
 
     def preprocess_batch(self, inputs: List[Any], modality: str) -> Tuple[Any, List[int]]:
         if modality != "image":
@@ -281,7 +344,8 @@ class ResNet50SpiderClassifier(BaseClassifier):
         if not valid_tensors:
             return None, []
 
-        batch_tensor = self.torch.stack(valid_tensors).to(self.device)
+        target_dev = self.device if (self.ort_session is None and self.device is not None) else self.torch.device("cpu")
+        batch_tensor = self.torch.stack(valid_tensors).to(target_dev)
         return batch_tensor, valid_indices
 
     def classify_batch(self, batch_tensor: Any) -> List[float]:
@@ -290,12 +354,39 @@ class ResNet50SpiderClassifier(BaseClassifier):
 
         try:
             if self.ort_session is not None:
-                inp_name = self.ort_session.get_inputs()[0].name
-                inp_np = batch_tensor.cpu().numpy() if hasattr(batch_tensor, "cpu") else batch_tensor
-                logits_np = self.ort_session.run(None, {inp_name: inp_np})[0]
-                logits_t = self.torch.from_numpy(logits_np)
-                probs = self.torch.softmax(logits_t, dim=1)
-                return [float(s) for s in probs[:, 1].tolist()]
+                try:
+                    inp_name = self.ort_session.get_inputs()[0].name
+                    inp_np = batch_tensor.cpu().numpy() if hasattr(batch_tensor, "cpu") else batch_tensor
+                    try:
+                        logits_np = self.ort_session.run(None, {inp_name: inp_np})[0]
+                    except Exception as run_exc:
+                        active_ep = self.ort_session.get_providers()[0]
+                        if active_ep != "CPUExecutionProvider" and self.model_path and str(self.model_path).lower().endswith(".onnx"):
+                            self._log(f"[ResNet50Spider] ONNX {active_ep} failed ({run_exc}); switching to CPUExecutionProvider")
+                            self.ort_session = self._create_verified_onnx_session(
+                                Path(self.model_path), ["CPUExecutionProvider"], None
+                            )
+                            self._device_info = {
+                                "device": "CPUExecutionProvider",
+                                "name": "ONNX Runtime (CPUExecutionProvider)",
+                                "backend": "CPU",
+                            }
+                            logits_np = self.ort_session.run(None, {inp_name: inp_np})[0]
+                        else:
+                            raise
+                    logits_t = self.torch.from_numpy(logits_np)
+                    probs = self.torch.softmax(logits_t, dim=1)
+                    return [float(s) for s in probs[:, 1].tolist()]
+                except Exception as ort_exc:
+                    pt_cands = self._find_pt_candidates()
+                    if not pt_cands:
+                        raise
+                    self._log(f"[ResNet50Spider] ONNX failed ({ort_exc}); falling back to PyTorch {pt_cands[0].name}")
+                    self.ort_session = None
+                    ok, _ = self._load_pytorch_checkpoint(pt_cands[0])
+                    if not ok:
+                        raise
+                    batch_tensor = batch_tensor.to(self.device)
 
             with self.torch.no_grad():
                 logits = self.model(batch_tensor)

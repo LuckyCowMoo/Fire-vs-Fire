@@ -167,6 +167,24 @@ def _get_heavy_processes(limit: int = 8) -> List[Dict[str, Any]]:
                 cur["pids"] += 1
             for item in by_name.values():
                 procs[hash(item["name"])] = item
+        elif sys.platform == "darwin":
+            ps_out = subprocess.check_output(["ps", "-axo", "pid=,rss=,comm="], text=True, timeout=2.5)
+            by_name: Dict[str, Dict[str, Any]] = {}
+            for ln in ps_out.splitlines():
+                parts = ln.strip().split(None, 2)
+                if len(parts) < 3 or not parts[1].isdigit():
+                    continue
+                ram = round(int(parts[1]) / 1024.0, 1)
+                if ram < 150.0:
+                    continue
+                name = Path(parts[2].strip()).name or parts[2].strip()
+                if name.lower() in ("kernel_task", "windowserver", "python", "python3"):
+                    continue
+                cur = by_name.setdefault(name, {"name": name, "ram_mb": 0.0, "vram_mb": 0.0, "pids": 0})
+                cur["ram_mb"] = round(cur["ram_mb"] + ram, 1)
+                cur["pids"] += 1
+            for item in sorted(by_name.values(), key=lambda x: x["ram_mb"], reverse=True)[:20]:
+                procs[hash(item["name"])] = item
         elif Path("/proc").is_dir():
             ps_out = subprocess.check_output(["ps", "-eo", "pid,rss,comm", "--sort=-rss"], text=True, timeout=2.5)
             by_name: Dict[str, Dict[str, Any]] = {}

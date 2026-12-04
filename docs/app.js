@@ -1249,7 +1249,44 @@ function initVolumetric3DEffects() {
 // INITIALIZE APP & EVENT LISTENERS
 // ============================================================================
 
+function isMacOSPlatform() {
+  const platform =
+    (navigator.userAgentData && navigator.userAgentData.platform) ||
+    navigator.platform ||
+    navigator.userAgent ||
+    '';
+  return /mac/i.test(platform);
+}
+
+function updateNativeHostInstallInstructions() {
+  if (!isMacOSPlatform()) return;
+  const heading = document.getElementById('native-install-heading');
+  const step1Title = document.getElementById('native-step1-title');
+  const step1Desc = document.getElementById('native-step1-desc');
+  const step2Title = document.getElementById('native-step2-title');
+  const step2Desc = document.getElementById('native-step2-desc');
+
+  if (heading) {
+    heading.textContent = 'How to Install in Finder on macOS (2 Quick Steps)';
+  }
+  if (step1Title) {
+    step1Title.textContent = 'Unzip the downloaded file';
+  }
+  if (step1Desc) {
+    step1Desc.innerHTML =
+      'Open your <code>Downloads</code> folder and double-click <code>FireVsFire-NativeHost.zip</code> in Finder to extract it.';
+  }
+  if (step2Title) {
+    step2Title.innerHTML = 'Open <code>Install-FireVsFire-NativeHost.command</code> (One-Time Approval)';
+  }
+  if (step2Desc) {
+    step2Desc.innerHTML =
+      'Inside the extracted folder, right-click (or Control-click) <strong>Install-FireVsFire-NativeHost.command</strong> and choose <strong>Open</strong>. If macOS blocks it, go to <strong>System Settings -> Privacy & Security</strong>, click <strong>Open Anyway</strong>, and confirm <strong>Open</strong>.';
+  }
+}
+
 function init() {
+  updateNativeHostInstallInstructions();
   initVolumetric3DEffects();
   renderModalityQuadrants();
 

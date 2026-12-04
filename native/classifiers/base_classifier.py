@@ -193,6 +193,8 @@ class BaseClassifier(ABC):
             import torch
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
         except Exception:
             pass
     
@@ -323,6 +325,23 @@ class BaseClassifier(ABC):
                             meminfo[key] = val_kb / 1024.0
                 ram_total_mb = meminfo.get("MemTotal", ram_total_mb)
                 ram_avail_mb = meminfo.get("MemAvailable", meminfo.get("MemFree", ram_avail_mb))
+            elif sys.platform == "darwin":
+                import re
+                import subprocess
+
+                total_out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2.0).strip()
+                if total_out.isdigit():
+                    ram_total_mb = int(total_out) / (1024 * 1024)
+                vm_out = subprocess.check_output(["vm_stat"], text=True, timeout=2.0)
+                ps_match = re.search(r"page size of (\d+) bytes", vm_out)
+                page_size = int(ps_match.group(1)) if ps_match else 4096
+                avail_pages = 0
+                for label in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
+                    m = re.search(rf"^{re.escape(label)}:\s+(\d+)\.", vm_out, flags=re.MULTILINE)
+                    if m:
+                        avail_pages += int(m.group(1))
+                if avail_pages > 0:
+                    ram_avail_mb = (avail_pages * page_size) / (1024 * 1024)
         except Exception:
             pass
 

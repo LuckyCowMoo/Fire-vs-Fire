@@ -2,7 +2,7 @@
 # Packages Fire vs Fire into release-ready zip archives for GitHub Releases
 
 param(
-    [string]$Version = "0.2.0"
+    [string]$Version = "0.1.7"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,12 +25,19 @@ function New-PosixZip {
     try {
         Get-ChildItem -Path $resolvedSource -Recurse -File | ForEach-Object {
             $relPath = $_.FullName.Substring($resolvedSource.Length + 1).Replace('\', '/')
-            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $entry = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $zip,
                 $_.FullName,
                 $relPath,
                 [System.IO.Compression.CompressionLevel]::Optimal
-            ) | Out-Null
+            )
+            if ($relPath.EndsWith(".sh") -or $relPath.EndsWith(".command")) {
+                # 0o100755 << 16 (Unix regular file + rwxr-xr-x execute bits)
+                $entry.ExternalAttributes = -2115174400
+            } else {
+                # 0o100644 << 16 (Unix regular file + rw-r--r--)
+                $entry.ExternalAttributes = -2119958528
+            }
         }
     } finally {
         $zip.Dispose()
@@ -136,9 +143,19 @@ New-Item -ItemType Directory -Force -Path $serverTemp | Out-Null
 
 Copy-Item -Path (Join-Path $repoRoot "Install-FireVsFire-NativeHost.bat") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "Uninstall-FireVsFire-NativeHost.bat") -Destination $serverTemp
+Copy-Item -Path (Join-Path $repoRoot "Install-FireVsFire-NativeHost.command") -Destination $serverTemp
+Copy-Item -Path (Join-Path $repoRoot "Uninstall-FireVsFire-NativeHost.command") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "manifest.json") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "requirements.txt") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "LICENSE") -Destination $serverTemp
+
+# Ensure POSIX shell scripts and .command launchers keep LF line endings without BOM.
+Get-ChildItem -Path $serverTemp -Recurse -File -Include *.sh, *.command | ForEach-Object {
+    $raw = [System.IO.File]::ReadAllText($_.FullName)
+    $lf = $raw.Replace("`r`n", "`n").Replace("`r", "`n")
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($_.FullName, $lf, $utf8NoBom)
+}
 
 # Copy native folder excluding heavy weight files (*.pt, *.pth) and caches
 $nativeSrc = Join-Path $repoRoot "native"

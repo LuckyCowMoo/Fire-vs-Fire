@@ -1019,6 +1019,18 @@ def pick_local_folder() -> Dict[str, Any]:
             chosen_path = (res.stdout or "").strip()
         except Exception as exc:
             return {"ok": False, "error": f"Folder dialog failed: {exc}"}
+    elif sys.platform == "darwin":
+        osa = 'POSIX path of (choose folder with prompt "Select a folder containing replacement images for Fire vs Fire")'
+        try:
+            res = subprocess.run(["osascript", "-e", osa], capture_output=True, text=True, timeout=180)
+            if res.returncode == 0:
+                chosen_path = (res.stdout or "").strip()
+            elif "User canceled" in (res.stderr or "") or "-128" in (res.stderr or ""):
+                chosen_path = ""
+            else:
+                return {"ok": False, "error": f"Folder dialog failed: {(res.stderr or '').strip()}"}
+        except Exception as exc:
+            return {"ok": False, "error": f"Folder dialog failed: {exc}"}
     else:
         try:
             import tkinter as tk
@@ -1561,7 +1573,15 @@ def get_system_storage_info(host_version: str = "") -> Dict[str, Any]:
             if child.name in excluded_native:
                 continue
             host_misc_bytes += _dir_size_bytes(child)
-    for top_name in ("Install-FireVsFire-NativeHost.bat", "Uninstall-FireVsFire-NativeHost.bat", "requirements.txt", "manifest.json", "LICENSE"):
+    for top_name in (
+        "Install-FireVsFire-NativeHost.bat",
+        "Uninstall-FireVsFire-NativeHost.bat",
+        "Install-FireVsFire-NativeHost.command",
+        "Uninstall-FireVsFire-NativeHost.command",
+        "requirements.txt",
+        "manifest.json",
+        "LICENSE",
+    ):
         p = repo / top_name
         if p.is_file():
             host_misc_bytes += _dir_size_bytes(p)

@@ -149,14 +149,6 @@ Copy-Item -Path (Join-Path $repoRoot "manifest.json") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "requirements.txt") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "LICENSE") -Destination $serverTemp
 
-# Ensure POSIX shell scripts and .command launchers keep LF line endings without BOM.
-Get-ChildItem -Path $serverTemp -Recurse -File -Include *.sh, *.command | ForEach-Object {
-    $raw = [System.IO.File]::ReadAllText($_.FullName)
-    $lf = $raw.Replace("`r`n", "`n").Replace("`r", "`n")
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($_.FullName, $lf, $utf8NoBom)
-}
-
 # Copy native folder excluding heavy weight files (*.pt, *.pth) and caches
 $nativeSrc = Join-Path $repoRoot "native"
 $nativeDst = Join-Path $serverTemp "native"
@@ -170,7 +162,7 @@ Get-ChildItem -Path $nativeSrc -Recurse | Where-Object {
     $_.FullName -notmatch '\\classifiers\\bellows_' -and
     $_.Name -ne 'quantize_onnx.py' -and
     $_.Name -notmatch '^\.' -and
-    $_.Extension -notin @('.pt', '.pth', '.onnx', '.data', '.log', '.joblib', '.safetensors', '.bin')
+    $_.Extension -notin @('.pt', '.pth', '.onnx', '.data', '.log', '.joblib', '.safetensors', '.bin', '.part', '.tmp')
 } | ForEach-Object {
     $relPath = $_.FullName.Substring($nativeSrc.Length + 1)
     $targetPath = Join-Path $nativeDst $relPath
@@ -179,6 +171,14 @@ Get-ChildItem -Path $nativeSrc -Recurse | Where-Object {
     } else {
         Copy-Item -Path $_.FullName -Destination $targetPath -Force
     }
+}
+
+# Ensure POSIX shell scripts and .command launchers keep LF line endings without BOM.
+Get-ChildItem -Path $serverTemp -Recurse -File -Include *.sh, *.command | ForEach-Object {
+    $raw = [System.IO.File]::ReadAllText($_.FullName)
+    $lf = $raw.Replace("`r`n", "`n").Replace("`r", "`n")
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($_.FullName, $lf, $utf8NoBom)
 }
 
 # Sanitize native host manifests inside staging folder so personal local paths are never packaged

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from collections import OrderedDict
@@ -10,6 +11,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 classification_cache: Dict[Any, Any] = {}
 MAX_CACHE_SIZE = 10000
+
+
+def make_classifier_cache_id(classifier_id: str, clf_args: Optional[Dict[str, Any]] = None) -> str:
+    """Build deterministic cache key for a classifier ID paired with runtime arguments."""
+    if not isinstance(clf_args, dict) or not clf_args:
+        return classifier_id
+    return f"{classifier_id}|{json.dumps(clf_args, sort_keys=True, separators=(',', ':'))}"
 
 
 class ContentCache:
@@ -100,14 +108,17 @@ class ContentCache:
             clf_ids = ens.get("classifiers") or []
             if isinstance(clf_ids, str):
                 clf_ids = [clf_ids]
+            ens_args = ens.get("classifierArgs") if isinstance(ens.get("classifierArgs"), dict) else {}
             for cid in clf_ids:
-                if cid in cached_per_clf:
+                raw_args = ens_args.get(cid) if isinstance(ens_args.get(cid), dict) else None
+                cache_cid = make_classifier_cache_id(cid, raw_args)
+                if cache_cid in cached_per_clf:
                     continue
-                hit = self.get_classifier_score(content_hash, cid, item_id=item_id)
+                hit = self.get_classifier_score(content_hash, cache_cid, item_id=item_id)
                 if hit is not None:
-                    cached_per_clf[cid] = hit
+                    cached_per_clf[cache_cid] = hit
                 else:
-                    missing.add(cid)
+                    missing.add(cache_cid)
 
         if missing:
             return False, [], missing
@@ -119,11 +130,18 @@ class ContentCache:
         if not classifier_id:
             return
         norm_target = classifier_id.replace("_", "")
+        prefix = f"{classifier_id}|"
+        norm_prefix = f"{norm_target}|"
         with self._lock:
             to_delete = [
                 k
                 for k in self._by_hash.keys()
-                if k[1] == classifier_id or k[1].replace("_", "") == norm_target
+                if (
+                    k[1] == classifier_id
+                    or k[1].startswith(prefix)
+                    or k[1].replace("_", "") == norm_target
+                    or k[1].replace("_", "").startswith(norm_prefix)
+                )
             ]
             for k in to_delete:
                 self._by_hash.pop(k, None)
@@ -163,8 +181,11 @@ def build_ensemble_results(
         classifier_details: Dict[str, Any] = {}
         classifier_labels: List[str] = []
 
+        ens_args = ens.get("classifierArgs") if isinstance(ens.get("classifierArgs"), dict) else {}
         for cid, w in zip(clf_ids, weights):
-            info = clf_scores.get(cid)
+            raw_args = ens_args.get(cid) if isinstance(ens_args.get(cid), dict) else None
+            cache_cid = make_classifier_cache_id(cid, raw_args)
+            info = clf_scores.get(cache_cid) or clf_scores.get(cid)
             if not info:
                 continue
             sc = float(info.get("score", -1.0))

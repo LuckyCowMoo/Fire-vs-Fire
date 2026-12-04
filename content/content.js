@@ -191,6 +191,7 @@ function buildModelConfig() {
         weights: ens.weights || null,
         priority: getEnsemblePriority(ens),
         threshold: typeof ens.threshold === 'number' ? ens.threshold : 0.5,
+        classifierArgs: (ens.classifierArgs && typeof ens.classifierArgs === 'object') ? ens.classifierArgs : null,
         replaceMode: ens?.styles?.image?.replaceMode || 'off',
         replaceLibraryId: typeof ens?.styles?.image?.replaceLibraryId === 'string'
           ? ens.styles.image.replaceLibraryId.trim()
@@ -200,6 +201,7 @@ function buildModelConfig() {
         id: ens.id,
         classifiers: ens.classifiers || [],
         weights: ens.weights || null,
+        classifierArgs: (ens.classifierArgs && typeof ens.classifierArgs === 'object') ? ens.classifierArgs : null,
         priority: getEnsemblePriority(ens)
       }))
     },
@@ -216,6 +218,7 @@ function computeEnsembleSignature(ensembles, includeStyles) {
       modality: ens.modality || '',
       enabled: ens.enabled !== false,
       classifiers: Array.isArray(ens.classifiers) ? [...ens.classifiers].sort() : [],
+      classifierArgs: (ens.classifierArgs && typeof ens.classifierArgs === 'object') ? ens.classifierArgs : null,
     };
     if (includeStyles) {
       base.weights = Array.isArray(ens.weights) ? [...ens.weights] : null;

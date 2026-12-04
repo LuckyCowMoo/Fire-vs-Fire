@@ -55,6 +55,8 @@ class HeimdallBaseClassifier(BaseClassifier):
         }
         self._image_size: int = 256
         self._num_crops: int = 5
+        self._max_crops: int = 3
+        self._onnx_dynamic_crops: bool = False
         self._ai_class_index: int = 1
         self._use_fp16: bool = False
         self._amp_dtype: Any = None
@@ -115,6 +117,13 @@ class HeimdallBaseClassifier(BaseClassifier):
             if cand.is_file() and cand.resolve() not in seen:
                 candidates.append(cand)
                 seen.add(cand.resolve())
+        try:
+            import onnxruntime as ort
+
+            if "QNNExecutionProvider" in ort.get_available_providers():
+                candidates.sort(key=lambda p: 1 if "int8" in p.stem.lower() else 0)
+        except Exception:
+            pass
         return candidates
 
     def _find_pt_candidates(self) -> List[Path]:
@@ -237,7 +246,7 @@ class HeimdallBaseClassifier(BaseClassifier):
         import onnxruntime as ort
 
         sess_opts = ort.SessionOptions()
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        BaseClassifier.configure_onnx_session_options(sess_opts, ort)
         if opts:
             try:
                 session = ort.InferenceSession(
@@ -259,6 +268,7 @@ class HeimdallBaseClassifier(BaseClassifier):
             avail = ort.get_available_providers()
             preferred = BaseClassifier.get_preferred_onnx_providers()
             chosen = [p for p in preferred if p in avail] or ["CPUExecutionProvider"]
+            chosen = BaseClassifier.filter_onnx_providers_for_model(onnx_path, chosen)
             opts = BaseClassifier.get_onnx_provider_options(chosen)
             session = None
             try:
@@ -280,13 +290,20 @@ class HeimdallBaseClassifier(BaseClassifier):
             }
             self.model_path = onnx_path
             inputs_meta = {inp.name: inp for inp in self.ort_session.get_inputs()}
+            self._onnx_dynamic_crops = False
             if "forensic_3crops_24ch" in inputs_meta:
+                in_shape = getattr(inputs_meta["forensic_3crops_24ch"], "shape", (None, 3))
+                dim1 = in_shape[1] if len(in_shape) >= 2 else 3
+                self._onnx_dynamic_crops = not isinstance(dim1, int)
+                self._max_crops = 3
                 self._num_crops = 3
             elif "native_rgb" in inputs_meta and len(getattr(inputs_meta["native_rgb"], "shape", ())) == 5:
                 k_dim = inputs_meta["native_rgb"].shape[1]
                 self._num_crops = k_dim if isinstance(k_dim, int) and k_dim > 0 else 5
+                self._max_crops = self._num_crops
             else:
                 self._num_crops = 1
+                self._max_crops = 1
 
             self._is_loaded = True
             self._log(f"Loaded ONNX model {onnx_path.name} via {active_ep} ({self._num_crops}-crop mode)")
@@ -319,7 +336,16 @@ class HeimdallBaseClassifier(BaseClassifier):
                 if isinstance(ckpt, dict)
                 else (5 if has_multicrop else 1)
             )
-            self._num_crops = 1 if self.device.type == "cpu" else has_crops
+            has_investigation = any(a.get("key") == "investigation" for a in self.get_arguments())
+            if self.device.type == "cpu" and not has_investigation:
+                self._num_crops = 1
+                self._max_crops = 1
+            elif has_investigation:
+                self._max_crops = max(1, min(3, has_crops))
+                self._num_crops = self._max_crops
+            else:
+                self._num_crops = has_crops
+                self._max_crops = max(1, has_crops)
 
             model = FvfAresModel(
                 backbone_name=backbone_name,
@@ -424,11 +450,12 @@ class HeimdallBaseClassifier(BaseClassifier):
         mid_y = max_y // 2
         mid_x = max_x // 2
 
-        if self._num_crops <= 1:
+        effective_crops = self._resolve_effective_crops()
+        if effective_crops <= 1:
             crop_t = x[0, :, mid_y : mid_y + s, mid_x : mid_x + s]
             return glob_t.contiguous(), crop_t.contiguous()
 
-        if self._num_crops == 3:
+        if effective_crops == 3:
             coords = [
                 (mid_y, mid_x),
                 (0, 0),
@@ -441,11 +468,19 @@ class HeimdallBaseClassifier(BaseClassifier):
                 (max_y, max_x),
                 (0, mid_x),
                 (mid_y, max_x),
-            ][: self._num_crops]
+            ][: effective_crops]
 
         crops = [x[0, :, top : top + s, left : left + s] for top, left in coords]
         crops_t = torch.stack(crops, dim=0)
         return glob_t.contiguous(), crops_t.contiguous()
+
+    def _resolve_effective_crops(self) -> int:
+        inv = self._active_args.get("investigation")
+        if inv == "fast":
+            return 1
+        if inv == "full":
+            return max(1, self._max_crops)
+        return max(1, self._num_crops)
 
     def preprocess_batch(self, inputs: List[Any], modality: str) -> Tuple[Any, List[int]]:
         if modality != "image" or not self._is_loaded:
@@ -511,7 +546,7 @@ class HeimdallBaseClassifier(BaseClassifier):
                                 ch24 = ch24_flat.reshape(b, k, 24, h, w)
                             else:
                                 ch24_single = self._get_extractor()(nat_rgb).unsqueeze(1)
-                                ch24 = ch24_single.repeat(1, 3, 1, 1, 1)
+                                ch24 = ch24_single if self._onnx_dynamic_crops else ch24_single.repeat(1, 3, 1, 1, 1)
                         feed_dict["forensic_3crops_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
                     elif "forensic_24ch" in input_names:
                         with self.torch.no_grad():

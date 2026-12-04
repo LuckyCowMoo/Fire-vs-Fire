@@ -1210,8 +1210,13 @@ h1, h2, h3, strong {
 .active-classifier-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin-bottom: 8px;
+}
+
+.active-classifier-item {
+  display: flex;
+  flex-direction: column;
 }
 
 .active-classifier-row {
@@ -1226,8 +1231,131 @@ h1, h2, h3, strong {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
+.active-classifier-row.has-args {
+  position: relative;
+  z-index: 2;
+  background: var(--input-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
 .active-classifier-row:hover {
   border-color: rgba(255, 255, 255, 0.14);
+}
+
+.classifier-args-drawer {
+  position: relative;
+  z-index: 1;
+  margin: -8px 0 2px 0;
+  padding: 16px 14px 12px 14px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  border: 1px solid rgba(255, 88, 24, 0.38);
+  border-top: none;
+  background: rgba(154, 42, 0, 0.34);
+  background: color-mix(in srgb, #1a0c06 72%, var(--accent) 28%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (prefers-color-scheme: light) {
+  .classifier-args-drawer {
+    background: rgba(255, 68, 0, 0.10);
+    border-color: rgba(255, 68, 0, 0.28);
+  }
+}
+
+.classifier-arg-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 34%) 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.classifier-arg-label {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.classifier-arg-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+  width: 100%;
+}
+
+.classifier-arg-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.classifier-arg-slider {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  cursor: pointer;
+}
+
+.classifier-arg-slider::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  cursor: pointer;
+}
+
+.classifier-arg-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  cursor: pointer;
+}
+
+.classifier-arg-slider-value {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.classifier-arg-select,
+.classifier-arg-text {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.classifier-arg-select:focus,
+.classifier-arg-text:focus {
+  border-color: var(--accent);
+}
+
+.classifier-arg-toggle {
+  flex-shrink: 0;
 }
 
 .classifier-remove-btn {

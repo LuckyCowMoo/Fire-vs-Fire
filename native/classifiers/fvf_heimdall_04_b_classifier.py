@@ -24,6 +24,18 @@ class FvfHeimdall04BClassifier(HeimdallBaseClassifier):
 
     MODEL_NAME: str = "FvF Heimdall 4.1"
     SUGGESTED_THRESHOLD: Optional[float] = 0.75
+    ARGUMENTS = [
+        {
+            "key": "investigation",
+            "label": "Investigation",
+            "type": "dropdown",
+            "default": "full",
+            "options": [
+                {"value": "full", "label": "full (slow)"},
+                {"value": "fast", "label": "1/3 (fast)"},
+            ],
+        }
+    ]
     DEFAULT_BACKBONE: str = "convnextv2_base"
     USE_FORENSICNEXT: bool = True
     USE_GENRE_BRANCH: bool = True

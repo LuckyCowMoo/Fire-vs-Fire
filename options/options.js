@@ -932,6 +932,155 @@ function updateEnsembleClassifiers(ensemble, nextClassifiers) {
     nextClassifiers,
     nextClassifiers.map((classifierId) => weightByClassifier.get(classifierId))
   );
+  if (ensemble.classifierArgs && typeof ensemble.classifierArgs === 'object') {
+    const keepSet = new Set(nextClassifiers);
+    Object.keys(ensemble.classifierArgs).forEach((cid) => {
+      if (!keepSet.has(cid)) {
+        delete ensemble.classifierArgs[cid];
+      }
+    });
+    if (Object.keys(ensemble.classifierArgs).length === 0) {
+      delete ensemble.classifierArgs;
+    }
+  }
+}
+
+function getClassifierArgValue(ensemble, classifierId, argDef) {
+  const saved = ensemble?.classifierArgs?.[classifierId]?.[argDef.key];
+  return saved !== undefined ? saved : argDef.default;
+}
+
+function setClassifierArgValue(ensemble, classifierId, argKey, value) {
+  if (!ensemble.classifierArgs || typeof ensemble.classifierArgs !== 'object') {
+    ensemble.classifierArgs = {};
+  }
+  if (!ensemble.classifierArgs[classifierId] || typeof ensemble.classifierArgs[classifierId] !== 'object') {
+    ensemble.classifierArgs[classifierId] = {};
+  }
+  ensemble.classifierArgs[classifierId][argKey] = value;
+}
+
+function formatClassifierArgSliderValue(value, argDef) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return String(value ?? '');
+  const stepStr = String(argDef.step ?? '1');
+  const dotIdx = stepStr.indexOf('.');
+  const decimals = dotIdx >= 0 ? Math.max(0, stepStr.length - dotIdx - 1) : 0;
+  const formatted = decimals > 0 ? num.toFixed(decimals) : String(Math.round(num));
+  return argDef.unit ? `${formatted}${argDef.unit}` : formatted;
+}
+
+function renderClassifierArgumentsDrawer(ensemble, classifierId, argDefs) {
+  const drawer = document.createElement('div');
+  drawer.className = 'classifier-args-drawer';
+
+  argDefs.forEach((argDef) => {
+    if (!argDef || !argDef.key || !argDef.type) return;
+    const row = document.createElement('div');
+    row.className = 'classifier-arg-row';
+
+    const labelEl = document.createElement('label');
+    labelEl.className = 'classifier-arg-label';
+    labelEl.textContent = argDef.label || argDef.key;
+    const inputId = `clf-arg-${ensemble.id || 'ens'}-${classifierId}-${argDef.key}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    labelEl.htmlFor = inputId;
+
+    const controlWrap = document.createElement('div');
+    controlWrap.className = 'classifier-arg-control';
+
+    const currentVal = getClassifierArgValue(ensemble, classifierId, argDef);
+    const argType = String(argDef.type).toLowerCase();
+
+    if (argType === 'slider') {
+      const sliderWrap = document.createElement('div');
+      sliderWrap.className = 'classifier-arg-slider-wrap';
+
+      const slider = document.createElement('input');
+      slider.id = inputId;
+      slider.type = 'range';
+      slider.className = 'classifier-arg-slider';
+      slider.min = String(argDef.min ?? 0);
+      slider.max = String(argDef.max ?? 1);
+      slider.step = String(argDef.step ?? 1);
+      slider.value = String(currentVal ?? argDef.min ?? 0);
+
+      const valEl = document.createElement('span');
+      valEl.className = 'classifier-arg-slider-value';
+      valEl.textContent = formatClassifierArgSliderValue(slider.value, argDef);
+
+      updateSliderBackground(slider);
+      slider.addEventListener('input', () => {
+        const numericVal = Number(slider.value);
+        setClassifierArgValue(ensemble, classifierId, argDef.key, Number.isFinite(numericVal) ? numericVal : argDef.default);
+        valEl.textContent = formatClassifierArgSliderValue(slider.value, argDef);
+        updateSliderBackground(slider);
+        scheduleSaveEnsembles();
+      });
+
+      sliderWrap.appendChild(slider);
+      sliderWrap.appendChild(valEl);
+      controlWrap.appendChild(sliderWrap);
+    } else if (argType === 'toggle') {
+      const sw = document.createElement('label');
+      sw.className = 'switch switch-sm classifier-arg-toggle';
+      const checkbox = document.createElement('input');
+      checkbox.id = inputId;
+      checkbox.type = 'checkbox';
+      checkbox.checked = Boolean(currentVal);
+      checkbox.addEventListener('change', () => {
+        setClassifierArgValue(ensemble, classifierId, argDef.key, Boolean(checkbox.checked));
+        saveEnsembles();
+      });
+      const track = document.createElement('span');
+      track.className = 'capsule-track';
+      track.setAttribute('aria-hidden', 'true');
+      const thumb = document.createElement('span');
+      thumb.className = 'capsule-thumb';
+      thumb.innerHTML = '<span class="capsule-dots"><i></i><i></i><i></i></span>';
+      track.appendChild(thumb);
+      sw.appendChild(checkbox);
+      sw.appendChild(track);
+      controlWrap.appendChild(sw);
+    } else if (argType === 'text') {
+      const textInput = document.createElement('input');
+      textInput.id = inputId;
+      textInput.type = 'text';
+      textInput.className = 'classifier-arg-text';
+      textInput.value = currentVal != null ? String(currentVal) : '';
+      if (argDef.placeholder) {
+        textInput.placeholder = String(argDef.placeholder);
+      }
+      textInput.addEventListener('input', () => {
+        setClassifierArgValue(ensemble, classifierId, argDef.key, textInput.value);
+        scheduleSaveEnsembles();
+      });
+      controlWrap.appendChild(textInput);
+    } else if (argType === 'dropdown') {
+      const selectEl = document.createElement('select');
+      selectEl.id = inputId;
+      selectEl.className = 'classifier-arg-select';
+      const opts = Array.isArray(argDef.options) ? argDef.options : [];
+      opts.forEach((opt) => {
+        if (!opt) return;
+        const optEl = document.createElement('option');
+        optEl.value = String(opt.value ?? '');
+        optEl.textContent = String(opt.label ?? opt.value ?? '');
+        selectEl.appendChild(optEl);
+      });
+      selectEl.value = String(currentVal ?? argDef.default ?? '');
+      selectEl.addEventListener('change', () => {
+        setClassifierArgValue(ensemble, classifierId, argDef.key, selectEl.value);
+        saveEnsembles();
+      });
+      controlWrap.appendChild(selectEl);
+    }
+
+    row.appendChild(labelEl);
+    row.appendChild(controlWrap);
+    drawer.appendChild(row);
+  });
+
+  return drawer;
 }
 
 function renderWeightsEditor(ensemble, classifierIds, classifierLookup) {
@@ -1770,9 +1919,14 @@ function renderCategoryPanel(index, classifierNamesById) {
   } else {
     currentSelected.forEach((classifierId) => {
       const model = availableClassifiers.find((m) => m.id === classifierId) || { id: classifierId, name: classifierNamesById?.get(classifierId) || classifierId };
+      const argDefs = Array.isArray(model.arguments) ? model.arguments : [];
+      const hasArgs = argDefs.length > 0;
+
+      const itemWrap = document.createElement('div');
+      itemWrap.className = 'active-classifier-item';
 
       const row = document.createElement('div');
-      row.className = 'active-classifier-row';
+      row.className = hasArgs ? 'active-classifier-row has-args' : 'active-classifier-row';
       row.dataset.classifierId = classifierId;
 
       const info = document.createElement('div');
@@ -1811,7 +1965,13 @@ function renderCategoryPanel(index, classifierNamesById) {
 
       row.appendChild(info);
       row.appendChild(removeBtn);
-      activeList.appendChild(row);
+      itemWrap.appendChild(row);
+
+      if (hasArgs) {
+        itemWrap.appendChild(renderClassifierArgumentsDrawer(ensemble, classifierId, argDefs));
+      }
+
+      activeList.appendChild(itemWrap);
     });
   }
 

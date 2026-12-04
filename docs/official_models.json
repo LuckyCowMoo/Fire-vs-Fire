@@ -380,8 +380,9 @@
       "ram_size": "500 MB RAM"
     }
   ],
-  "host_version": "2.4.0",
-  "release_notes": "FvF v2.4.0: Full macOS (Apple Silicon & Intel) Native Host support, FvF Heimdall 4.1 INT8 ONNX export, ONNX-first inference with PyTorch fallback, and instant streamed replacement images.",
+  "extension_version": "0.1.8",
+  "host_version": "2.4.1",
+  "release_notes": "FvF v2.4.1: Smooth scrolling on Snapdragon and integrated-GPU laptops (INT8 ONNX kept off DirectML, capped inference threads, Below Normal host priority), configurable classifier arguments in Settings, FvF Heimdall 4.1 Investigation mode (full (slow) / 1/3 (fast)) with dynamic-crop ONNX, and an Open native/classifiers folder button.",
   "host_files": [
     "Install-FireVsFire-NativeHost.command",
     "Uninstall-FireVsFire-NativeHost.command",

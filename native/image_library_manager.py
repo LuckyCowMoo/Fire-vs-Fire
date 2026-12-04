@@ -29,7 +29,7 @@ import urllib.parse
 from urllib.request import Request, urlopen
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"})
-USER_AGENT = "FireVsFire/0.1.6 (https://github.com/LuckyCowMoo/Fire-vs-Fire)"
+USER_AGENT = "FireVsFire/0.1.8 (https://github.com/LuckyCowMoo/Fire-vs-Fire)"
 DEFAULT_PACK_COUNT = 240
 MIN_IMAGE_DIM = 600
 JPEG_QUALITY = 95
@@ -41,6 +41,7 @@ BUILTIN_LIBRARIES: Dict[str, Dict[str, Any]] = {
         "description": "Nebulae, galaxies, Earth from orbit photography, and more captured by NASA.",
         "source": "NASA Images API (Public Domain)",
         "target_count": 300,
+        "estimated_mb": 43,
     },
     "met_art": {
         "id": "met_art",
@@ -48,6 +49,7 @@ BUILTIN_LIBRARIES: Dict[str, Dict[str, Any]] = {
         "description": "Paintings and fine art from The Metropolitan Museum of Art.",
         "source": "The Met Collection API (CC0)",
         "target_count": DEFAULT_PACK_COUNT,
+        "estimated_mb": 34,
     },
 }
 
@@ -539,6 +541,7 @@ def list_image_libraries() -> Dict[str, Any]:
             "disabled_count": disabled_count,
             "target_count": target_count,
             "disk_bytes": disk_bytes,
+            "estimated_mb": meta.get("estimated_mb"),
         })
 
     for custom in _load_custom_libraries():

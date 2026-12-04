@@ -194,6 +194,7 @@ class ModelRegistry:
             suggested_threshold: Optional[float] = None
             doc = (classifier_class.__doc__ or '').strip()
             version = getattr(classifier_class, 'VERSION', '1.0.0-local')
+            arguments_schema: List[Dict[str, Any]] = []
             py_path = self._classifier_sources.get(classifier_id)
             rel_py = ""
             if py_path:
@@ -213,6 +214,11 @@ class ModelRegistry:
                     if isinstance(raw_thresh, (int, float)) and not isinstance(raw_thresh, bool):
                         if 0.0 <= float(raw_thresh) <= 1.0:
                             suggested_threshold = round(float(raw_thresh), 4)
+                args_fn = getattr(instance, 'get_arguments', None)
+                if callable(args_fn):
+                    raw_args_schema = args_fn()
+                    if isinstance(raw_args_schema, list):
+                        arguments_schema = raw_args_schema
 
                 # Check weights
                 mpath = getattr(instance, 'model_path', None)
@@ -250,6 +256,7 @@ class ModelRegistry:
                 'doc': doc,
                 'version': version,
                 'py_file': rel_py,
+                'arguments': arguments_schema,
             })
 
         return details

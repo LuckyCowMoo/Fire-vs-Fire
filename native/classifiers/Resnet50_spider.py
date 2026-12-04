@@ -144,7 +144,7 @@ class ResNet50SpiderClassifier(BaseClassifier):
         import onnxruntime as ort
 
         sess_opts = ort.SessionOptions()
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        BaseClassifier.configure_onnx_session_options(sess_opts, ort)
         if opts:
             try:
                 session = ort.InferenceSession(
@@ -166,6 +166,7 @@ class ResNet50SpiderClassifier(BaseClassifier):
             avail = ort.get_available_providers()
             preferred = BaseClassifier.get_preferred_onnx_providers()
             chosen = [p for p in preferred if p in avail] or ["CPUExecutionProvider"]
+            chosen = BaseClassifier.filter_onnx_providers_for_model(onnx_path, chosen)
             opts = BaseClassifier.get_onnx_provider_options(chosen)
             try:
                 self.ort_session = self._create_verified_onnx_session(onnx_path, chosen, opts)

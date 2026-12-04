@@ -113,7 +113,26 @@ def export_heimdall_04_b_onnx(classifiers_dir: Optional[Path] = None) -> bool:
             b, k, c, h, w = forensic_3crops_24ch.shape
             flat_ch24 = forensic_3crops_24ch.reshape(b * k, c, h, w)
             crop_feats = self.m.forensic_backbone(flat_ch24).reshape(b, k, -1)
-            for_feat = self.m.multi_crop_aggregator(crop_feats)
+
+            agg = self.m.multi_crop_aggregator
+            single = crop_feats[:, 0, :]
+            zeros = torch.zeros_like(single)
+            single_comb = torch.cat([single, zeros, zeros, single], dim=-1)
+
+            role_emb = agg.crop_role_embed[:, :k, :]
+            x = crop_feats + role_emb
+            attn_weights = torch.softmax(agg.crop_attn(x), dim=1)
+            attn_pool = (x * attn_weights).sum(dim=1)
+            count_f = torch.ones_like(x[:, :, :1]).sum(dim=1)
+            periph_count = torch.clamp(count_f - 1.0, min=1.0)
+            periph_mean = (x.sum(dim=1) - x[:, 0, :]) / periph_count
+            center_vs_periphery = x[:, 0, :] - periph_mean
+            crop_std = x.var(dim=1, unbiased=False).add(1e-5).sqrt()
+            crop_max = x.amax(dim=1)
+            multi_comb = torch.cat([attn_pool, center_vs_periphery, crop_std, crop_max], dim=-1)
+
+            combined = torch.where(count_f <= 1.5, single_comb, multi_comb)
+            for_feat = agg.fusion_proj(combined)
 
             genre_inputs = None
             if self.m.use_genre_branch and self.m.genre_branch is not None and self.m.genre_enabled:
@@ -131,9 +150,13 @@ def export_heimdall_04_b_onnx(classifiers_dir: Optional[Path] = None) -> bool:
         dummy_ch24 = extractor(dummy_n.reshape(3, 3, img_size, img_size)).reshape(1, 3, 24, img_size, img_size)
         pt_logits = model(dummy_g, dummy_n).numpy()
         wrap_logits = wrapper(dummy_g, dummy_ch24).numpy()
+        dummy_ch24_1c = dummy_ch24[:, :1]
+        pt_logits_1c = model(dummy_g, dummy_n[:, 0]).numpy()
+        wrap_logits_1c = wrapper(dummy_g, dummy_ch24_1c).numpy()
 
     wrap_diff = float(np.max(np.abs(pt_logits - wrap_logits)))
-    print(f"[Export] Wrapper vs PyTorch 3-crop max logit diff: {wrap_diff:.6f}")
+    wrap_diff_1c = float(np.max(np.abs(pt_logits_1c - wrap_logits_1c)))
+    print(f"[Export] Wrapper vs PyTorch max logit diff: 3-crop={wrap_diff:.6f}, 1-crop={wrap_diff_1c:.6f}")
 
     # Clean up any leftover external data files
     for stale in (fp32_path, Path(str(fp32_path) + ".data"), int8_path, Path(str(int8_path) + ".data")):
@@ -149,7 +172,7 @@ def export_heimdall_04_b_onnx(classifiers_dir: Optional[Path] = None) -> bool:
         output_names=["logits"],
         dynamic_axes={
             "global_rgb": {0: "batch_size"},
-            "forensic_3crops_24ch": {0: "batch_size"},
+            "forensic_3crops_24ch": {0: "batch_size", 1: "num_crops"},
             "logits": {0: "batch_size"},
         },
         opset_version=17,
@@ -201,27 +224,39 @@ def export_heimdall_04_b_onnx(classifiers_dir: Optional[Path] = None) -> bool:
         int8_data_sidecar.unlink(missing_ok=True)
     print(f"[Quantize] Quantized INT8 ONNX in {time.time() - t1:.2f}s ({int8_path.stat().st_size / (1024 * 1024):.1f} MB)")
 
-    # Parity verification in ONNX Runtime CPUExecutionProvider across 2 random samples
+    # Parity verification in ONNX Runtime CPUExecutionProvider across 2 random samples (3-crop and 1-crop)
     sess = ort.InferenceSession(str(int8_path), providers=["CPUExecutionProvider"])
     test_g = torch.rand(2, 3, img_size, img_size, dtype=torch.float32)
     test_n = torch.rand(2, 3, 3, img_size, img_size, dtype=torch.float32)
     with torch.no_grad():
         test_ch24 = extractor(test_n.reshape(6, 3, img_size, img_size)).reshape(2, 3, 24, img_size, img_size)
-        pt_probs = torch.softmax(model(test_g, test_n), dim=-1)[:, ai_idx].numpy()
+        pt_probs_3c = torch.softmax(model(test_g, test_n), dim=-1)[:, ai_idx].numpy()
+        pt_probs_1c = torch.softmax(model(test_g, test_n[:, 0]), dim=-1)[:, ai_idx].numpy()
 
-    ort_logits = sess.run(
+    ort_logits_3c = sess.run(
         None,
         {
             "global_rgb": test_g.numpy().astype(np.float32),
             "forensic_3crops_24ch": test_ch24.numpy().astype(np.float32),
         },
     )[0]
-    ort_probs = torch.softmax(torch.from_numpy(ort_logits), dim=-1)[:, ai_idx].numpy()
-    mean_prob_diff = float(np.mean(np.abs(pt_probs - ort_probs)))
-    max_prob_diff = float(np.max(np.abs(pt_probs - ort_probs)))
-    print(f"[Verify] PyTorch vs INT8 ONNX prob diff: mean={mean_prob_diff:.5f}, max={max_prob_diff:.5f}")
-    if mean_prob_diff > 0.03:
-        print(f"[ERROR] Mean probability drift {mean_prob_diff:.5f} exceeded 0.03")
+    ort_logits_1c = sess.run(
+        None,
+        {
+            "global_rgb": test_g.numpy().astype(np.float32),
+            "forensic_3crops_24ch": test_ch24[:, :1].numpy().astype(np.float32),
+        },
+    )[0]
+    ort_probs_3c = torch.softmax(torch.from_numpy(ort_logits_3c), dim=-1)[:, ai_idx].numpy()
+    ort_probs_1c = torch.softmax(torch.from_numpy(ort_logits_1c), dim=-1)[:, ai_idx].numpy()
+    mean_diff_3c = float(np.mean(np.abs(pt_probs_3c - ort_probs_3c)))
+    max_diff_3c = float(np.max(np.abs(pt_probs_3c - ort_probs_3c)))
+    mean_diff_1c = float(np.mean(np.abs(pt_probs_1c - ort_probs_1c)))
+    max_diff_1c = float(np.max(np.abs(pt_probs_1c - ort_probs_1c)))
+    print(f"[Verify] PyTorch vs INT8 ONNX prob diff 3-crop: mean={mean_diff_3c:.5f}, max={max_diff_3c:.5f}")
+    print(f"[Verify] PyTorch vs INT8 ONNX prob diff 1-crop: mean={mean_diff_1c:.5f}, max={max_diff_1c:.5f}")
+    if mean_diff_3c > 0.03 or mean_diff_1c > 0.03:
+        print(f"[ERROR] Mean probability drift exceeded 0.03 (3c={mean_diff_3c:.5f}, 1c={mean_diff_1c:.5f})")
         return False
     return True
 

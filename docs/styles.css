@@ -1269,9 +1269,11 @@ body {
 
 .image-library-actions {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   flex-shrink: 0;
+  min-width: 108px;
 }
 
 .image-library-btn {
@@ -1340,6 +1342,10 @@ body {
 
 .sys-info-value.is-ok {
   color: #34d399;
+}
+
+.sys-info-value.is-outdated {
+  color: #f87171;
 }
 
 .sys-info-value.is-muted {

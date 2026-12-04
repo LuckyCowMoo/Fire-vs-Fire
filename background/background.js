@@ -2227,6 +2227,13 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message && message.type === 'OPEN_CLASSIFIERS_FOLDER') {
+    sendToNative({ version: 2, type: 'openClassifiersFolder' })
+      .then((res) => sendResponse(res || { ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
   return false;
 });
 

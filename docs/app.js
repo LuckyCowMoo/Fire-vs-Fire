@@ -1349,6 +1349,37 @@ function init() {
       window.open('./bellows.html', '_blank', 'noopener');
     }
   });
+  const openClassifiersFolderBtn = document.getElementById('open-classifiers-folder-btn');
+  const openClassifiersFolderStatus = document.getElementById('open-classifiers-folder-status');
+  if (openClassifiersFolderBtn) {
+    openClassifiersFolderBtn.textContent = isMacOSPlatform()
+      ? 'Open native/classifiers in Finder'
+      : 'Open native/classifiers in File Explorer';
+    openClassifiersFolderBtn.addEventListener('click', async () => {
+      openClassifiersFolderBtn.disabled = true;
+      if (openClassifiersFolderStatus) {
+        openClassifiersFolderStatus.textContent = 'Opening...';
+      }
+      try {
+        const res = await sendBridgeMessage('OPEN_CLASSIFIERS_FOLDER', {}, 5000);
+        if (res && res.ok) {
+          if (openClassifiersFolderStatus) {
+            openClassifiersFolderStatus.textContent = res.path ? `Opened: ${res.path}` : 'Opened.';
+          }
+        } else {
+          if (openClassifiersFolderStatus) {
+            openClassifiersFolderStatus.textContent = res?.error || 'Native Host not connected.';
+          }
+        }
+      } catch (err) {
+        if (openClassifiersFolderStatus) {
+          openClassifiersFolderStatus.textContent = err?.message || 'Native Host not connected.';
+        }
+      } finally {
+        openClassifiersFolderBtn.disabled = false;
+      }
+    });
+  }
   document.getElementById('download-and-continue-btn')?.addEventListener('click', () => {
     goToScreen(4);
   });
@@ -1478,20 +1509,6 @@ function renderImageLibraries() {
       descEl.textContent = lib.description || '';
       meta.appendChild(nameEl);
       meta.appendChild(descEl);
-
-      const statsEl = document.createElement('div');
-      statsEl.className = 'image-library-stats';
-      const disabledNote = (lib.disabled_count || 0) > 0 ? `, ${lib.disabled_count} disabled` : '';
-      if (lib.kind === 'custom') {
-        statsEl.textContent = lib.folder_exists === false
-          ? 'Folder not found on disk'
-          : `Ready - ${lib.image_count || 0} images${disabledNote}`;
-      } else if (lib.installed) {
-        statsEl.textContent = `Installed - ${lib.image_count || 0} images (${formatBytesHuman(lib.disk_bytes || 0)}${disabledNote})`;
-      } else {
-        statsEl.textContent = `Not installed (${lib.source || 'Public domain'})`;
-      }
-      meta.appendChild(statsEl);
       top.appendChild(meta);
 
       const actions = document.createElement('div');
@@ -1539,7 +1556,9 @@ function renderImageLibraries() {
         const instBtn = document.createElement('button');
         instBtn.type = 'button';
         instBtn.className = 'btn-fire image-library-btn';
-        instBtn.textContent = isBusy ? 'Installing...' : 'Install';
+        instBtn.textContent = isBusy
+          ? 'Installing...'
+          : (lib.estimated_mb ? `Install (${lib.estimated_mb} MB)` : 'Install');
         instBtn.disabled = isBusy;
         instBtn.addEventListener('click', () => installImageLibrary(lib.id));
         actions.appendChild(instBtn);
@@ -1669,6 +1688,18 @@ async function addCustomLibraryFolder() {
   }
 }
 
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da < db ? -1 : 1;
+  }
+  return 0;
+}
+
 async function loadSystemStorageInfo() {
   const extVerEl = document.getElementById('sys-ext-version');
   const hostVerEl = document.getElementById('sys-host-version');
@@ -1687,16 +1718,32 @@ async function loadSystemStorageInfo() {
   try {
     const res = await sendBridgeMessage('GET_SYSTEM_STORAGE_INFO', {}, 20000);
     const extVer = (res && res.extensionVersion) || manifestVer;
-    if (extVerEl) extVerEl.textContent = extVer ? `v${extVer}` : '-';
+    if (extVerEl) {
+      extVerEl.textContent = extVer ? `v${extVer}` : '-';
+      const latestExtVer = (res && res.latestExtensionVersion) || '';
+      if (!extVer) {
+        extVerEl.className = 'sys-info-value is-muted';
+      } else if (latestExtVer && compareSemver(extVer, latestExtVer) < 0) {
+        extVerEl.className = 'sys-info-value is-outdated';
+      } else {
+        extVerEl.className = 'sys-info-value is-ok';
+      }
+    }
 
     if (res && res.connected && res.ok) {
       if (hostVerEl) {
         hostVerEl.textContent = res.hostVersion ? `v${res.hostVersion}` : 'Connected';
-        hostVerEl.className = 'sys-info-value is-ok';
+        const hostOutdated = Boolean(res.hostOutdated)
+          || Boolean(res.latestHostVersion && res.hostVersion && compareSemver(res.hostVersion, res.latestHostVersion) < 0);
+        hostVerEl.className = hostOutdated ? 'sys-info-value is-outdated' : 'sys-info-value is-ok';
       }
       if (bellowsEl) {
         bellowsEl.textContent = res.bellowsInstalled ? 'Installed' : 'Not installed';
-        bellowsEl.className = res.bellowsInstalled ? 'sys-info-value is-ok' : 'sys-info-value is-muted';
+        if (!res.bellowsInstalled) {
+          bellowsEl.className = 'sys-info-value is-muted';
+        } else {
+          bellowsEl.className = res.bellowsOutdated ? 'sys-info-value is-outdated' : 'sys-info-value is-ok';
+        }
       }
       const st = res.storage || {};
       if (totalEl) totalEl.textContent = formatBytesHuman(st.totalBytes);
@@ -1720,7 +1767,10 @@ async function loadSystemStorageInfo() {
       if (runtimeEl) runtimeEl.textContent = '-';
     }
   } catch (_) {
-    if (extVerEl) extVerEl.textContent = manifestVer ? `v${manifestVer}` : '-';
+    if (extVerEl) {
+      extVerEl.textContent = manifestVer ? `v${manifestVer}` : '-';
+      extVerEl.className = manifestVer ? 'sys-info-value is-ok' : 'sys-info-value is-muted';
+    }
   }
 }
 

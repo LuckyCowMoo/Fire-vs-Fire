@@ -61,6 +61,7 @@ from content_cache import (
     classification_cache,
     ContentCache,
     build_ensemble_results,
+    make_classifier_cache_id,
 )
 
 log("[START] Echo Host V2 (Dynamic Prioritisation Engine) starting")
@@ -992,13 +993,16 @@ class PriorityClassificationEngine:
 
         raw_cids = target_ens.get("classifiers") or []
         classifier_ids = [raw_cids] if isinstance(raw_cids, str) else list(raw_cids)
+        ens_clf_args = target_ens.get("classifierArgs") if isinstance(target_ens.get("classifierArgs"), dict) else {}
 
         for cid in classifier_ids:
-            if cid in task_scores:
+            raw_args = ens_clf_args.get(cid) if isinstance(ens_clf_args.get(cid), dict) else None
+            cache_cid = make_classifier_cache_id(cid, raw_args)
+            if cache_cid in task_scores:
                 continue
-            cached_hit = self.cache.get_classifier_score(content_hash, cid, item_id=first_item_id)
+            cached_hit = self.cache.get_classifier_score(content_hash, cache_cid, item_id=first_item_id)
             if cached_hit is not None:
-                task_scores[cid] = cached_hit
+                task_scores[cache_cid] = cached_hit
                 continue
 
             with self._lock:
@@ -1015,6 +1019,12 @@ class PriorityClassificationEngine:
             if modality not in supported:
                 log(f"[InferenceWorker] Classifier '{cid}' does not support modality '{modality}'")
                 continue
+
+            if hasattr(classifier, "set_runtime_arguments") and callable(classifier.set_runtime_arguments):
+                try:
+                    classifier.set_runtime_arguments(raw_args)
+                except Exception as arg_exc:
+                    log(f"[InferenceWorker] Failed setting args for '{cid}': {arg_exc}")
 
             try:
                 clf_label = classifier.get_label() or "AI generated"
@@ -1041,13 +1051,13 @@ class PriorityClassificationEngine:
                     "model_name": clf_name,
                     "durationMs": c_ms,
                 }
-                task_scores[cid] = score_record
+                task_scores[cache_cid] = score_record
 
                 with self._lock:
                     current_subs = list(task.get("subscribers") or [])
                 self.cache.set_classifier_score(
                     content_hash=content_hash,
-                    classifier_id=cid,
+                    classifier_id=cache_cid,
                     score=score,
                     label=clf_label,
                     model_name=clf_name,
@@ -1321,7 +1331,7 @@ def list_models(
 # Catalog & Release-Diff Updater Helpers
 # ============================================================================
 
-HOST_VERSION = "2.4.0"
+HOST_VERSION = "2.4.1"
 GITHUB_RELEASE_LATEST_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases/latest"
 GITHUB_RELEASES_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases"
 OFFICIAL_CATALOG_URL = "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/official_models.json"
@@ -2927,8 +2937,31 @@ packet_assembler = PacketAssembler()
 priority_engine = PriorityClassificationEngine(cache=content_cache, memory_manager=memory_manager)
 
 
+def _lower_process_priority() -> bool:
+    """Lower Native Host scheduling priority so browser UI and scrolling stay responsive."""
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+
+            BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.SetPriorityClass.restype = wintypes.BOOL
+            handle = kernel32.GetCurrentProcess()
+            return bool(kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS))
+        else:
+            os.nice(10)
+            return True
+    except Exception:
+        return False
+
+
 def main() -> None:
     """Main non-blocking I/O message loop for native messaging protocol."""
+    if _lower_process_priority():
+        log("[Main] Set process priority to Below Normal for responsive UI scrolling")
     log("[Main] Entering non-blocking I/O loop (V2.2 Dynamic Prioritisation)")
 
     while True:
@@ -3239,6 +3272,19 @@ def main() -> None:
                         res = get_system_storage_info(HOST_VERSION)
                     except Exception as exc:
                         res = {"ok": False, "hostVersion": HOST_VERSION, "error": f"{type(exc).__name__}: {exc}"}
+                    try:
+                        catalog = _load_official_catalog(force_remote=False)
+                        res["latestExtensionVersion"] = str(catalog.get("extension_version") or "")
+                        res["latestHostVersion"] = str(catalog.get("host_version") or "")
+                        upd_status = _compute_update_status(force_remote=False, timeout=2.5)
+                        host_upd = upd_status.get("host") or {}
+                        res["hostOutdated"] = bool(host_upd.get("updateAvailable"))
+                        diff_files = [str(f).lower() for f in (host_upd.get("diffFiles") or [])]
+                        res["bellowsOutdated"] = bool(
+                            res.get("bellowsInstalled") and any("bellows" in f for f in diff_files)
+                        )
+                    except Exception as upd_exc:
+                        log(f"[Storage] Version status check skipped: {upd_exc}")
                     if rid:
                         res["requestId"] = rid
                     try:
@@ -3338,6 +3384,34 @@ def main() -> None:
                     'systemMemory': BaseClassifier.get_system_memory_info(),
                     'timestamp': int(time.time() * 1000),
                 })
+                continue
+
+            elif mtype == 'openClassifiersFolder':
+                req_id = msg.get('requestId')
+                try:
+                    import subprocess
+                    classifiers_dir = (Path(__file__).resolve().parent / 'classifiers').resolve()
+                    classifiers_dir.mkdir(parents=True, exist_ok=True)
+                    if sys.platform == 'win32':
+                        os.startfile(str(classifiers_dir))
+                    elif sys.platform == 'darwin':
+                        subprocess.Popen(['open', str(classifiers_dir)])
+                    else:
+                        subprocess.Popen(['xdg-open', str(classifiers_dir)])
+                    resp = {
+                        'ok': True,
+                        'type': 'openClassifiersFolderResult',
+                        'path': str(classifiers_dir),
+                    }
+                except Exception as exc:
+                    resp = {
+                        'ok': False,
+                        'type': 'openClassifiersFolderResult',
+                        'error': str(exc),
+                    }
+                if req_id:
+                    resp['requestId'] = req_id
+                send_message(resp)
                 continue
 
             else:

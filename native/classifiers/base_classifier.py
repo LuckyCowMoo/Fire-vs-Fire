@@ -54,11 +54,13 @@ Always use self._log_to_stderr() or print(..., file=sys.stderr) for debug loggin
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional, Set
 from pathlib import Path
+import os
 import sys
 
 
 class BaseClassifier(ABC):
     REQUIRED_PACKAGES: List[str] = []
+    ARGUMENTS: List[Dict[str, Any]] = []
     
     def __init__(self, model_path: Optional[Path] = None):
         """
@@ -71,6 +73,7 @@ class BaseClassifier(ABC):
         self.model = None
         self.device = None
         self._is_loaded = False
+        self._active_args: Dict[str, Any] = {}
     
     @abstractmethod
     def get_supported_modalities(self) -> Set[str]:
@@ -173,6 +176,122 @@ class BaseClassifier(ABC):
             if no suggestion is provided (the UI defaults to 0.75 / 75%).
         """
         return None
+
+    def get_arguments(self) -> List[Dict[str, Any]]:
+        """Return optional configurable UI arguments declared by this classifier."""
+        raw = getattr(self, "ARGUMENTS", None)
+        if not isinstance(raw, (list, tuple)):
+            return []
+        supported_types = {"slider", "toggle", "text", "dropdown"}
+        out: List[Dict[str, Any]] = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            key = str(entry.get("key") or "").strip()
+            atype = str(entry.get("type") or "").strip().lower()
+            if not key or atype not in supported_types:
+                continue
+            item: Dict[str, Any] = {
+                "key": key,
+                "label": str(entry.get("label") or key),
+                "type": atype,
+            }
+            if atype == "slider":
+                min_v = entry.get("min", 0)
+                max_v = entry.get("max", 1)
+                step_v = entry.get("step", 1)
+                default_v = entry.get("default", min_v)
+                item["min"] = min_v
+                item["max"] = max_v
+                item["step"] = step_v
+                item["default"] = default_v
+                if entry.get("unit") is not None:
+                    item["unit"] = str(entry.get("unit"))
+            elif atype == "toggle":
+                item["default"] = bool(entry.get("default", False))
+            elif atype == "text":
+                item["default"] = str(entry.get("default", ""))
+                if entry.get("placeholder") is not None:
+                    item["placeholder"] = str(entry.get("placeholder"))
+            elif atype == "dropdown":
+                opts: List[Dict[str, str]] = []
+                for opt in entry.get("options") or []:
+                    if isinstance(opt, dict):
+                        ov = str(opt.get("value") if opt.get("value") is not None else "")
+                        ol = str(opt.get("label") or ov)
+                        if ov:
+                            opts.append({"value": ov, "label": ol})
+                    elif isinstance(opt, str) and opt:
+                        opts.append({"value": opt, "label": opt})
+                item["options"] = opts
+                default_v = entry.get("default")
+                valid_vals = [o["value"] for o in opts]
+                if default_v is not None and str(default_v) in valid_vals:
+                    item["default"] = str(default_v)
+                else:
+                    item["default"] = valid_vals[0] if valid_vals else ""
+            out.append(item)
+        return out
+
+    def get_default_arguments(self) -> Dict[str, Any]:
+        """Return default key/value map for all declared classifier arguments."""
+        return {arg["key"]: arg.get("default") for arg in self.get_arguments() if arg.get("key")}
+
+    def normalize_arguments(self, raw_args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Validate and coerce `raw_args` against declared argument definitions."""
+        schema = self.get_arguments()
+        if not schema:
+            return {}
+        incoming = raw_args if isinstance(raw_args, dict) else {}
+        normalized: Dict[str, Any] = {}
+        for arg in schema:
+            key = arg["key"]
+            atype = arg["type"]
+            val = incoming.get(key, arg.get("default"))
+            if atype == "slider":
+                min_v = float(arg.get("min", 0))
+                max_v = float(arg.get("max", 1))
+                if max_v < min_v:
+                    min_v, max_v = max_v, min_v
+                try:
+                    num = float(val)
+                except (TypeError, ValueError):
+                    num = float(arg.get("default", min_v))
+                clamped = max(min_v, min(max_v, num))
+                step_raw = arg.get("step", 1)
+                default_raw = arg.get("default", min_v)
+                is_int_schema = (
+                    isinstance(arg.get("min", 0), int)
+                    and isinstance(arg.get("max", 1), int)
+                    and isinstance(step_raw, int)
+                    and isinstance(default_raw, int)
+                )
+                normalized[key] = int(round(clamped)) if is_int_schema else clamped
+            elif atype == "toggle":
+                if isinstance(val, str):
+                    normalized[key] = val.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    normalized[key] = bool(val)
+            elif atype == "text":
+                normalized[key] = "" if val is None else str(val)
+            elif atype == "dropdown":
+                valid_vals = [str(opt["value"]) for opt in arg.get("options", [])]
+                str_val = "" if val is None else str(val)
+                if str_val in valid_vals:
+                    normalized[key] = str_val
+                else:
+                    normalized[key] = str(arg.get("default", ""))
+        return normalized
+
+    def set_runtime_arguments(self, raw_args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Apply validated runtime arguments for upcoming inference calls."""
+        self._active_args = self.normalize_arguments(raw_args)
+        self.on_arguments_changed(self._active_args)
+        return self._active_args
+
+    def on_arguments_changed(self, args: Dict[str, Any]) -> None:
+        """Optional hook called whenever runtime arguments are updated."""
+        return None
     
     def is_loaded(self) -> bool:
         """Check if model is loaded and ready for inference."""
@@ -229,7 +348,7 @@ class BaseClassifier(ABC):
         
         return results
 
-    def process_item(self, item_input: Any, modality: str) -> float:
+    def process_item(self, item_input: Any, modality: str, args: Optional[Dict[str, Any]] = None) -> float:
         """
         Convenience method for single-item inference (preprocess + classify 1 item).
         Subclasses may override this if they have a specialized single-item path,
@@ -238,12 +357,15 @@ class BaseClassifier(ABC):
         Args:
             item_input: Single input item (PIL Image, text string, audio/video data)
             modality: Type of input ('image', 'text', 'audio', 'video')
+            args: Optional runtime arguments dictionary validated via `set_runtime_arguments`
 
         Returns:
             Float score in [0.0, 1.0] or -1.0 on error
         """
         if item_input is None or (modality == 'text' and item_input == ''):
             return -1.0
+        if args is not None:
+            self.set_runtime_arguments(args)
         scores = self.process_batch([item_input], modality)
         if not scores:
             return -1.0
@@ -486,12 +608,38 @@ class BaseClassifier(ABC):
         options = []
         for p in chosen_providers:
             if p == "QNNExecutionProvider":
-                options.append({"backend_path": "QnnHtp.dll", "profiling_level": "off"})
+                options.append({
+                    "backend_path": "QnnHtp.dll",
+                    "profiling_level": "off",
+                    "enable_htp_fp16_precision": "1",
+                })
             elif p == "CoreMLExecutionProvider":
                 options.append({"coreml_flags": "0x001"})  # ANE + GPU + CPU
             else:
                 options.append({})
         return options
+
+    @staticmethod
+    def configure_onnx_session_options(sess_opts: Any, ort_module: Any = None) -> Any:
+        """Apply graph optimizations and cap CPU thread usage to keep UI/scrolling smooth."""
+        if ort_module is not None and hasattr(ort_module, "GraphOptimizationLevel"):
+            sess_opts.graph_optimization_level = ort_module.GraphOptimizationLevel.ORT_ENABLE_ALL
+        cpu_cnt = os.cpu_count() or 4
+        sess_opts.intra_op_num_threads = max(2, min(6, cpu_cnt // 2))
+        sess_opts.inter_op_num_threads = 1
+        try:
+            sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        except Exception:
+            pass
+        return sess_opts
+
+    @staticmethod
+    def filter_onnx_providers_for_model(onnx_path: Path, providers: List[str]) -> List[str]:
+        """Avoid DirectML GPU/CPU ping-pong stalls on dynamic INT8 ONNX models."""
+        filtered = list(providers or [])
+        if "int8" in Path(onnx_path).stem.lower():
+            filtered = [p for p in filtered if p != "DmlExecutionProvider"]
+        return filtered or ["CPUExecutionProvider"]
 
     def _ensure_imports_safely(self, import_dict: Dict[str, str]) -> bool:
         """

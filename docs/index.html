@@ -295,6 +295,20 @@
 
           </summary>
 
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 12px 0 10px 0;">
+
+            <span style="font-size: 0.85rem; color: var(--text-secondary);">Drop custom Python classifiers into <code>native/classifiers/</code> to load them automatically.</span>
+
+            <div style="display: flex; align-items: center; gap: 10px;">
+
+              <span id="open-classifiers-folder-status" style="font-size: 0.8rem; color: var(--text-secondary);"></span>
+
+              <button type="button" class="btn-secondary" id="open-classifiers-folder-btn">Open native/classifiers Folder</button>
+
+            </div>
+
+          </div>
+
           <pre class="code-block-ember"><code id="base-classifier-code">from abc import ABC, abstractmethod
 
 from typing import List, Dict, Any, Optional, Set

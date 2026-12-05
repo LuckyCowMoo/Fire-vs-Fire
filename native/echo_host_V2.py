@@ -588,6 +588,69 @@ class PriorityClassificationEngine:
         self.emit_queue_status()
         return removed_subs
 
+    def cancel_items(self, msg: Dict[str, Any]) -> int:
+        raw_ids = msg.get("itemIds") or []
+        item_ids = {str(x) for x in raw_ids if x}
+        if not item_ids:
+            return 0
+
+        source_id = msg.get("sourceId")
+        tab_id = msg.get("tabId")
+        page_id = msg.get("pageId")
+
+        def _matches_sub(entry_dict: Dict[str, Any]) -> bool:
+            iid = entry_dict.get("itemId") or entry_dict.get("id")
+            if iid not in item_ids:
+                return False
+            if page_id:
+                return entry_dict.get("pageId") == page_id
+            if tab_id is not None and entry_dict.get("tabId") == tab_id:
+                return not source_id or entry_dict.get("sourceId") == source_id
+            return False
+
+        removed = 0
+        with self._cond:
+            to_delete_hashes = []
+            for chash, task in self._pending_by_hash.items():
+                subs = task.get("subscribers") or []
+                kept = [sub for sub in subs if not _matches_sub(sub)]
+                removed += len(subs) - len(kept)
+                if not kept:
+                    to_delete_hashes.append(chash)
+                elif len(kept) != len(subs):
+                    task["subscribers"] = kept
+                    self._recompute_task_priority_unlocked(task)
+
+            for chash in to_delete_hashes:
+                self._pending_by_hash.pop(chash, None)
+
+            if self._in_flight_task:
+                subs = self._in_flight_task.get("subscribers") or []
+                kept = [sub for sub in subs if not _matches_sub(sub)]
+                removed += len(subs) - len(kept)
+                self._in_flight_task["subscribers"] = kept
+
+            for sid in list(self._hover_by_source.keys()):
+                hover = self._hover_by_source[sid]
+                if (not source_id or sid == source_id) and _matches_sub(hover):
+                    self._hover_by_source.pop(sid, None)
+
+            with self._ingest_lock:
+                if self._ingest_heap:
+                    kept_ingest = [entry for entry in self._ingest_heap if not _matches_sub(entry[2])]
+                    removed += len(self._ingest_heap) - len(kept_ingest)
+                    if len(kept_ingest) != len(self._ingest_heap):
+                        heapq.heapify(kept_ingest)
+                        self._ingest_heap = kept_ingest
+
+            if removed > 0:
+                self._cond.notify_all()
+
+        if removed > 0:
+            log(f"[PriorityEngine] Cancelled {removed} superseded item(s) (tab={tab_id}, page={page_id})")
+            self.emit_queue_status()
+        return removed
+
     def cancel_all(self) -> None:
         with self._cond:
             count = len(self._pending_by_hash)
@@ -3074,6 +3137,19 @@ def main() -> None:
                     page_id=msg.get('pageId'),
                 )
                 priority_engine.drop_context(msg)
+                continue
+
+            elif mtype == 'cancelItems':
+                raw_ids = msg.get('itemIds') or []
+                item_ids = {str(x) for x in raw_ids if x}
+                if item_ids:
+                    packet_assembler.drop_items(
+                        item_ids,
+                        source_id=msg.get('sourceId'),
+                        tab_id=msg.get('tabId'),
+                        page_id=msg.get('pageId'),
+                    )
+                    priority_engine.cancel_items(msg)
                 continue
 
             elif mtype == 'getQueueStatus':

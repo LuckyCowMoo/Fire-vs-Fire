@@ -187,19 +187,49 @@ class PacketAssembler:
 
         return None
 
+    @staticmethod
+    def _matches_context_unlocked(
+        meta: Dict[str, Any],
+        source_id: Optional[str] = None,
+        tab_id: Optional[Any] = None,
+        page_id: Optional[str] = None,
+    ) -> bool:
+        if page_id:
+            return meta.get("pageId") == page_id
+        if tab_id is not None and meta.get("tabId") == tab_id:
+            return not source_id or meta.get("sourceId") == source_id
+        return False
+
     def drop_context(
         self, source_id: Optional[str] = None, tab_id: Optional[Any] = None, page_id: Optional[str] = None
     ) -> int:
         dropped = 0
         with self._lock:
+            to_remove = [
+                k for k, v in self._assemblies.items()
+                if self._matches_context_unlocked(v.get("meta") or {}, source_id, tab_id, page_id)
+            ]
+            for k in to_remove:
+                self._assemblies.pop(k, None)
+                dropped += 1
+        return dropped
+
+    def drop_items(
+        self,
+        item_ids: Set[str],
+        source_id: Optional[str] = None,
+        tab_id: Optional[Any] = None,
+        page_id: Optional[str] = None,
+    ) -> int:
+        if not item_ids:
+            return 0
+        dropped = 0
+        with self._lock:
             to_remove = []
             for k, v in self._assemblies.items():
                 meta = v.get("meta") or {}
-                if page_id and meta.get("pageId") == page_id:
-                    to_remove.append(k)
-                elif tab_id is not None and meta.get("tabId") == tab_id and (
-                    not source_id or meta.get("sourceId") == source_id
-                ):
+                iid = meta.get("itemId") or meta.get("id")
+                if iid in item_ids and self._matches_context_unlocked(meta, source_id, tab_id, page_id):
                     to_remove.append(k)
             for k in to_remove:
                 self._assemblies.pop(k, None)

@@ -22,6 +22,37 @@ const libraryBatchInflight = new Map();
 const pageUsedImageKeys = new Map();
 const MAX_RAM_POOL_IMAGES = 90;
 const MAX_PAGE_USED_SESSIONS = 60;
+// Short-lived cancellation map ("${pageId}|${itemId}" -> timestamp) so superseded fetches abort before submit
+const supersededItemKeys = new Map();
+
+function markSupersededItems(scopeKey, itemIds) {
+  if (!Array.isArray(itemIds) || !itemIds.length) return;
+  const now = Date.now();
+  if (supersededItemKeys.size > 500) {
+    const cutoff = now - 60000;
+    for (const [k, ts] of supersededItemKeys.entries()) {
+      if (ts < cutoff) supersededItemKeys.delete(k);
+    }
+  }
+  const prefix = `${scopeKey || ''}|`;
+  itemIds.forEach((id) => {
+    if (id) supersededItemKeys.set(`${prefix}${id}`, now);
+  });
+}
+
+function wasItemSupersededSince(scopeKey, itemId, startedAt) {
+  if (!itemId) return false;
+  const ts = supersededItemKeys.get(`${scopeKey || ''}|${itemId}`);
+  return typeof ts === 'number' && ts >= startedAt;
+}
+
+function clearSupersededForPage(pageId) {
+  if (!pageId) return;
+  const prefix = `${pageId}|`;
+  for (const k of Array.from(supersededItemKeys.keys())) {
+    if (k.startsWith(prefix)) supersededItemKeys.delete(k);
+  }
+}
 
 function getPageUsedSet(pageSessionId, libraryId) {
   const key = `${pageSessionId || 'default'}|${libraryId}`;
@@ -787,9 +818,11 @@ function notifyActiveTabContextIfChanged(tabId, windowId, force = false) {
 }
 
 async function handleClassifySingleItem(message, sender) {
+  const requestStartedAt = Date.now();
   const tabId = sender && sender.tab ? sender.tab.id : (message.tabId ?? null);
   const windowId = sender && sender.tab ? sender.tab.windowId : (message.windowId ?? null);
   const pageId = message.pageId || null;
+  const cancelScopeKey = pageId || (tabId != null ? `tab-${tabId}` : '');
 
   if (sender && sender.tab && sender.tab.active && tabId != null && windowId != null) {
     notifyActiveTabContextIfChanged(tabId, windowId, false);
@@ -837,6 +870,10 @@ async function handleClassifySingleItem(message, sender) {
 
   if (!dataPayload) {
     return { ok: false, error: 'Empty item payload' };
+  }
+
+  if (wasItemSupersededSince(cancelScopeKey, itemId, requestStartedAt)) {
+    return { ok: false, error: 'cancelled_superseded' };
   }
 
   // Split large single items into safe packet chunks under the 1 MB Native Messaging limit
@@ -1542,6 +1579,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'DROP_PAGE_CONTEXT') {
     if (message.pageId) {
       clearPageUsedForSession(message.pageId);
+      clearSupersededForPage(message.pageId);
     }
     const tabId = sender && sender.tab ? sender.tab.id : (message.tabId ?? null);
     sendToNativeFireAndForget({
@@ -1552,6 +1590,28 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       pageId: message.pageId || null,
       timestamp: Date.now()
     });
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  // Cancel specific superseded lower-quality items when higher-quality versions arrive
+  if (message && message.type === 'CANCEL_ITEMS') {
+    const tabId = sender && sender.tab ? sender.tab.id : (message.tabId ?? null);
+    const pageId = message.pageId || null;
+    const cancelScopeKey = pageId || (tabId != null ? `tab-${tabId}` : '');
+    const itemIds = Array.isArray(message.itemIds) ? message.itemIds.filter(Boolean) : [];
+    if (itemIds.length > 0) {
+      markSupersededItems(cancelScopeKey, itemIds);
+      sendToNativeFireAndForget({
+        version: 2,
+        type: 'cancelItems',
+        sourceId: SOURCE_ID,
+        tabId,
+        pageId,
+        itemIds,
+        timestamp: Date.now()
+      });
+    }
     sendResponse({ ok: true });
     return false;
   }

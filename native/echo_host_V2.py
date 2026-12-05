@@ -2879,6 +2879,9 @@ def apply_host_updates(request_id: Optional[str] = None) -> Dict[str, Any]:
     else:
         msg = f"Updated {len(updated_files)} native host file(s) from GitHub release {release_tag}."
 
+    if sys.platform == "win32" and not _has_cuda_torch() and shutil.which("nvidia-smi"):
+        msg += " Run Install-FireVsFire-NativeHost.bat to finish installing NVIDIA CUDA packages into .venv."
+
     resp = {
         "ok": len(errors) == 0 and (len(updated_files) > 0 or already_up_to_date),
         "type": "applyUpdateResponse",
@@ -3007,10 +3010,18 @@ def _lower_process_priority() -> bool:
         return False
 
 
+def _is_snapdragon_host() -> bool:
+    try:
+        from classifiers.base_classifier import BaseClassifier
+        return BaseClassifier.is_snapdragon_system()
+    except Exception:
+        return False
+
+
 def main() -> None:
     """Main non-blocking I/O message loop for native messaging protocol."""
-    if _lower_process_priority():
-        log("[Main] Set process priority to Below Normal for responsive UI scrolling")
+    if _is_snapdragon_host() and _lower_process_priority():
+        log("[Main] Set process priority to Below Normal for Snapdragon UI responsiveness")
     log("[Main] Entering non-blocking I/O loop (V2.2 Dynamic Prioritisation)")
 
     while True:

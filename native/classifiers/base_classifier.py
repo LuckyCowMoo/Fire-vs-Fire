@@ -55,12 +55,35 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional, Set, Tuple
 from pathlib import Path
 import os
+import platform
 import sys
 
 
 class BaseClassifier(ABC):
     REQUIRED_PACKAGES: List[str] = []
     ARGUMENTS: List[Dict[str, Any]] = []
+    _is_snapdragon_cached: Optional[bool] = None
+
+    @classmethod
+    def is_snapdragon_system(cls) -> bool:
+        """Return True on Qualcomm Snapdragon / Windows-on-ARM NPU devices only."""
+        if cls._is_snapdragon_cached is not None:
+            return cls._is_snapdragon_cached
+        detected = False
+        try:
+            if sys.platform == "win32":
+                mach = (platform.machine() or os.environ.get("PROCESSOR_ARCHITECTURE") or "").strip().lower()
+                proc = f"{platform.processor()} {os.environ.get('PROCESSOR_IDENTIFIER', '')}".lower()
+                if mach in ("arm64", "aarch64") or "snapdragon" in proc or "qualcomm" in proc:
+                    detected = True
+                elif "onnxruntime" in sys.modules:
+                    ort_mod = sys.modules["onnxruntime"]
+                    if "QNNExecutionProvider" in (ort_mod.get_available_providers() or ()):
+                        detected = True
+        except Exception:
+            detected = False
+        cls._is_snapdragon_cached = detected
+        return detected
     
     def __init__(self, model_path: Optional[Path] = None):
         """
@@ -621,16 +644,17 @@ class BaseClassifier(ABC):
 
     @staticmethod
     def configure_onnx_session_options(sess_opts: Any, ort_module: Any = None) -> Any:
-        """Apply graph optimizations and cap CPU thread usage to keep UI/scrolling smooth."""
+        """Enable graph optimizations; apply UI anti-lag thread throttling only on Snapdragon devices."""
         if ort_module is not None and hasattr(ort_module, "GraphOptimizationLevel"):
             sess_opts.graph_optimization_level = ort_module.GraphOptimizationLevel.ORT_ENABLE_ALL
-        cpu_cnt = os.cpu_count() or 4
-        sess_opts.intra_op_num_threads = max(2, min(6, cpu_cnt // 2))
-        sess_opts.inter_op_num_threads = 1
-        try:
-            sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        except Exception:
-            pass
+        if BaseClassifier.is_snapdragon_system():
+            cpu_cnt = os.cpu_count() or 4
+            sess_opts.intra_op_num_threads = max(2, min(6, cpu_cnt // 2))
+            sess_opts.inter_op_num_threads = 1
+            try:
+                sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            except Exception:
+                pass
         return sess_opts
 
     @staticmethod

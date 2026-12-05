@@ -171,24 +171,21 @@ Write-Host "Venv Python: $venvPython"
 Write-Host "Host script: $echoHostPath"
 Write-Host "Manifest: $manifestPath"
 
-# Install Python dependencies
-Write-Host "`n=== Installing Python dependencies ==="
-Write-Host "Installing from: $requirementsPath"
-& $venvPython -m pip install --upgrade pip
-& $venvPython -m pip install --default-timeout=1000 -r $requirementsPath
-if ($LASTEXITCODE -ne 0) {
-  Write-Host "Warning: pip install exited with code $LASTEXITCODE. Some dependencies may not have installed." -ForegroundColor Yellow
-} else {
-  Write-Host "Dependencies installed successfully." -ForegroundColor Green
-}
-
 # Hardware-aware accelerator detection (NVIDIA CUDA vs Snapdragon X Elite NPU/DirectML)
+Write-Host "`n=== Checking GPU / NPU hardware & installing Python dependencies ==="
+& $venvPython -m pip install --upgrade pip
+
+$hasNvidia = $false
+$hasSnapdragon = $false
+$gpus = @()
+$cpu = $null
+$npus = @()
+
 try {
   $gpus = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
   $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -First 1
 
   # Check PnP devices for Hexagon / NPU / ComputeAccelerator
-  $npus = @()
   try {
     $pnpAccelerators = Get-PnpDevice -Class 'ComputeAccelerator' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FriendlyName
     if ($pnpAccelerators) { $npus += $pnpAccelerators }
@@ -249,6 +246,35 @@ try {
   }
 } catch {
   Write-Host "Hardware acceleration auto-detection skipped: $_" -ForegroundColor Yellow
+}
+
+# Filter out hardware-specific wheels already handled above so CPU packages from PyPI cannot overwrite CUDA/DirectML builds
+Write-Host "Installing remaining dependencies from: $requirementsPath"
+$effectiveReqPath = $requirementsPath
+$tempReqPath = Join-Path $env:TEMP ("fvf_reqs_" + $PID + ".txt")
+try {
+  $reqLines = Get-Content -Path $requirementsPath
+  $filteredLines = $reqLines | Where-Object {
+    if ($hasNvidia -and $_ -match '^\s*(torch|torchvision|onnxruntime)\b') { return $false }
+    if ((-not $hasNvidia) -and $_ -match '^\s*onnxruntime\b') { return $false }
+    return $true
+  }
+  $utf8NoBomReq = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllLines($tempReqPath, $filteredLines, $utf8NoBomReq)
+  $effectiveReqPath = $tempReqPath
+} catch {}
+
+try {
+  & $venvPython -m pip install --default-timeout=1000 -r $effectiveReqPath
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "Warning: pip install exited with code $LASTEXITCODE. Some dependencies may not have installed." -ForegroundColor Yellow
+  } else {
+    Write-Host "Dependencies installed successfully." -ForegroundColor Green
+  }
+} finally {
+  if ($tempReqPath -and (Test-Path $tempReqPath)) {
+    Remove-Item -Force $tempReqPath -ErrorAction SilentlyContinue
+  }
 }
 
 # Write a parenthesis-safe launcher shim in %LOCALAPPDATA%\FireVsFire\run_host.bat

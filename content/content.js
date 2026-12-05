@@ -647,8 +647,21 @@ function hitTestPointer(x, y, target) {
 
   // 1. Check direct target and ancestors (instant, zero hit-test cost)
   if (target instanceof Element) {
-    if (needVisual && typeof target.closest === 'function') {
-      visualEl = target.closest('.ai-detected');
+    if (needVisual) {
+      if (typeof target.closest === 'function') {
+        visualEl = target.closest('.ai-detected');
+      }
+      if (!visualEl && typeof VE.getImageForVisualSurface === 'function') {
+        let curVis = target;
+        for (let depth = 0; curVis && depth < 3; depth += 1) {
+          const mappedImg = VE.getImageForVisualSurface(curVis);
+          if (mappedImg && mappedImg.isConnected && mappedImg.classList?.contains('ai-detected')) {
+            visualEl = mappedImg;
+            break;
+          }
+          curVis = curVis.parentElement;
+        }
+      }
     }
     if (needPriority) {
       let cur = target;
@@ -677,7 +690,13 @@ function hitTestPointer(x, y, target) {
           if (needVisual && !visualEl) {
             if (el.classList && el.classList.contains('ai-detected')) {
               visualEl = el;
-            } else if (typeof el.closest === 'function') {
+            } else if (typeof VE.getImageForVisualSurface === 'function') {
+              const mappedImg = VE.getImageForVisualSurface(el);
+              if (mappedImg && mappedImg.isConnected && mappedImg.classList?.contains('ai-detected')) {
+                visualEl = mappedImg;
+              }
+            }
+            if (!visualEl && typeof el.closest === 'function') {
               const parent = el.closest('.ai-detected');
               if (parent) visualEl = parent;
             }
@@ -3246,7 +3265,9 @@ function scoreCandidateImage(img, x, y, zRank = 0) {
   if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
     try {
       const cs = window.getComputedStyle(img);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) {
+      const isTransparent = parseFloat(cs.opacity || '1') === 0;
+      const hasBackdrop = isTransparent && typeof VE.hasVisibleBackdropLayer === 'function' && VE.hasVisibleBackdropLayer(img);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || (isTransparent && !hasBackdrop)) {
         return -Infinity;
       }
     } catch (_) {}

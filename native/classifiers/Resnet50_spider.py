@@ -314,7 +314,6 @@ class ResNet50SpiderClassifier(BaseClassifier):
             pt_cands,
             self._try_load_onnx,
             self._load_pytorch_checkpoint,
-            runtime_pref="auto",
         )
 
     def preprocess_batch(self, inputs: List[Any], modality: str) -> Tuple[Any, List[int]]:

@@ -118,13 +118,6 @@ class HeimdallBaseClassifier(BaseClassifier):
             if cand.is_file() and cand.resolve() not in seen:
                 candidates.append(cand)
                 seen.add(cand.resolve())
-        try:
-            import onnxruntime as ort
-
-            if "QNNExecutionProvider" in ort.get_available_providers():
-                candidates.sort(key=lambda p: 1 if "int8" in p.stem.lower() else 0)
-        except Exception:
-            pass
         return candidates
 
     def _find_pt_candidates(self) -> List[Path]:
@@ -401,31 +394,6 @@ class HeimdallBaseClassifier(BaseClassifier):
         super().unload_model()
         self.model_path = self._configured_model_path
 
-    def on_arguments_changed(self, args: Dict[str, Any]) -> None:
-        if not self._is_loaded:
-            return
-        pref = str((args or {}).get("runtime") or "auto").strip().lower()
-        need_reload = False
-        if pref == "pytorch" and self.ort_session is not None and self._find_pt_candidates():
-            need_reload = True
-        elif pref == "onnx" and self.ort_session is None and self._find_onnx_candidates():
-            need_reload = True
-        elif (
-            pref == "auto"
-            and self.ort_session is not None
-            and self._device_info.get("backend") == "CPU"
-            and self.torch is not None
-        ):
-            try:
-                if self.torch.cuda.is_available() and self._find_pt_candidates():
-                    need_reload = True
-            except Exception:
-                pass
-        if need_reload:
-            self._log(f"Switching runtime backend for runtime='{pref}'")
-            self.unload_model()
-            self.load_model()
-
     def load_model(self) -> Tuple[bool, Optional[str]]:
         if self._is_loaded:
             return True, None
@@ -438,14 +406,12 @@ class HeimdallBaseClassifier(BaseClassifier):
             fallback_name = self.CHECKPOINT_CANDIDATES[-1] if self.CHECKPOINT_CANDIDATES else "checkpoint.pt"
             return False, f"{self.MODEL_NAME} checkpoint not found (place {fallback_name} in native/classifiers/)"
 
-        runtime_pref = str(self._active_args.get("runtime") or "auto").strip().lower()
         return self.load_onnx_or_pytorch_with_preference(
             self.torch,
             onnx_cands,
             pt_cands,
             self._try_load_onnx,
             self._load_pytorch_checkpoint,
-            runtime_pref=runtime_pref,
         )
 
     def _prepare_pair_gpu(self, img: Any) -> Tuple[Any, Any]:

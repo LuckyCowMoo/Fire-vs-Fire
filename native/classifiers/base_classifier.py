@@ -659,8 +659,10 @@ class BaseClassifier(ABC):
 
     @staticmethod
     def filter_onnx_providers_for_model(onnx_path: Path, providers: List[str]) -> List[str]:
-        """Avoid DirectML GPU/CPU ping-pong stalls on dynamic INT8 ONNX models."""
+        """Keep Qualcomm Snapdragon on CPU emulation and avoid DirectML INT8 GPU/CPU ping-pong stalls."""
         filtered = list(providers or [])
+        if BaseClassifier.is_snapdragon_system():
+            filtered = [p for p in filtered if p != "QNNExecutionProvider"]
         if "int8" in Path(onnx_path).stem.lower():
             filtered = [p for p in filtered if p != "DmlExecutionProvider"]
         return filtered or ["CPUExecutionProvider"]
@@ -730,10 +732,8 @@ class BaseClassifier(ABC):
         pt_cands: List[Path],
         try_onnx_fn: Any,
         try_pt_fn: Any,
-        runtime_pref: str = "auto",
     ) -> Tuple[bool, Optional[str]]:
-        """Load ONNX or PyTorch weights using hardware capability and explicit user preference."""
-        pref = (runtime_pref or "auto").strip().lower()
+        """Automatically select the fastest runtime for the current hardware configuration."""
         last_err: Optional[str] = None
 
         def _try_all_onnx(allow_cpu_fallback: bool) -> bool:
@@ -751,40 +751,29 @@ class BaseClassifier(ABC):
                 last_err = err
             return False
 
-        if pref == "pytorch":
-            if _try_all_pt():
-                return True, None
-            if _try_all_onnx(True):
-                return True, None
-        elif pref == "onnx":
-            if _try_all_onnx(True):
-                return True, None
-            if _try_all_pt():
-                return True, None
-        else:
-            # 1. Prefer native NVIDIA CUDA PyTorch (.pt) when available (BF16/FP16 GPU + GPU preprocessing)
+        # 1. Windows/Linux NVIDIA CUDA -> PyTorch CUDA (.pt) first (GPU preprocessing + BF16/FP16)
+        has_cuda = False
+        try:
+            has_cuda = bool(torch_module is not None and torch_module.cuda.is_available())
+        except Exception:
             has_cuda = False
-            try:
-                has_cuda = bool(torch_module is not None and torch_module.cuda.is_available())
-            except Exception:
-                has_cuda = False
-            if has_cuda and pt_cands and _try_all_pt():
-                return True, None
+        if has_cuda and pt_cands and _try_all_pt():
+            return True, None
 
-            # 2. Try hardware-accelerated ONNX (CUDA / CoreML / QNN / OpenVINO / DirectML) before MPS/DML/CPU PyTorch
-            has_hw_pt = BaseClassifier.has_hardware_pytorch_backend(torch_module)
-            if _try_all_onnx(not (has_hw_pt and bool(pt_cands))):
-                return True, None
+        # 2. Hardware ONNX EP (CUDA / CoreML / OpenVINO / DirectML on AMD/Intel) when not falling back to CPU
+        has_hw_pt = BaseClassifier.has_hardware_pytorch_backend(torch_module)
+        if _try_all_onnx(False):
+            return True, None
 
-            # 3. Try PyTorch GPU (MPS / DirectML) or fallback CPU if no hardware ONNX succeeded
-            if has_hw_pt and _try_all_pt():
-                return True, None
+        # 3. Hardware PyTorch GPU (Apple MPS / DirectML GPU on AMD/Intel) when available
+        if has_hw_pt and _try_all_pt():
+            return True, None
 
-            # 4. CPU ONNX (faster than CPU PyTorch for INT8 models), then CPU PyTorch last
-            if _try_all_onnx(True):
-                return True, None
-            if _try_all_pt():
-                return True, None
+        # 4. CPU emulation via ONNX (INT8 CPU for Intel/AMD CPU-only & Qualcomm Snapdragon), then CPU PyTorch
+        if _try_all_onnx(True):
+            return True, None
+        if _try_all_pt():
+            return True, None
 
         return False, last_err or "load_failed"
 

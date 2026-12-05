@@ -34,18 +34,7 @@ class FvfHeimdall04BClassifier(HeimdallBaseClassifier):
                 {"value": "full", "label": "full (slow)"},
                 {"value": "fast", "label": "1/3 (fast)"},
             ],
-        },
-        {
-            "key": "runtime",
-            "label": "Runtime Engine",
-            "type": "dropdown",
-            "default": "auto",
-            "options": [
-                {"value": "auto", "label": "Auto (GPU Priority)"},
-                {"value": "pytorch", "label": "PyTorch (.pt)"},
-                {"value": "onnx", "label": "ONNX Runtime (.onnx)"},
-            ],
-        },
+        }
     ]
     DEFAULT_BACKBONE: str = "convnextv2_base"
     USE_FORENSICNEXT: bool = True

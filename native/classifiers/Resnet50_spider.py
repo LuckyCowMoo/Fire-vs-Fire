@@ -159,19 +159,19 @@ class ResNet50SpiderClassifier(BaseClassifier):
         session.run(None, {inp_name: np.zeros((1, 3, 224, 224), dtype=np.float32)})
         return session
 
-    def _try_load_onnx(self, onnx_path: Path) -> bool:
+    def _try_load_onnx(self, onnx_path: Path, allow_cpu_fallback: bool = True) -> bool:
         try:
+            BaseClassifier.ensure_cuda_dll_paths()
             import onnxruntime as ort
 
-            avail = ort.get_available_providers()
-            preferred = BaseClassifier.get_preferred_onnx_providers()
-            chosen = [p for p in preferred if p in avail] or ["CPUExecutionProvider"]
-            chosen = BaseClassifier.filter_onnx_providers_for_model(onnx_path, chosen)
+            chosen = BaseClassifier.select_onnx_providers(onnx_path, ort, allow_cpu_fallback=allow_cpu_fallback)
+            if not chosen:
+                return False
             opts = BaseClassifier.get_onnx_provider_options(chosen)
             try:
                 self.ort_session = self._create_verified_onnx_session(onnx_path, chosen, opts)
             except Exception as ep_exc:
-                if chosen != ["CPUExecutionProvider"]:
+                if allow_cpu_fallback and chosen != ["CPUExecutionProvider"]:
                     self._log(f"ONNX provider {chosen} failed ({ep_exc}); retrying CPUExecutionProvider")
                     self.ort_session = self._create_verified_onnx_session(
                         onnx_path, ["CPUExecutionProvider"], None
@@ -304,21 +304,18 @@ class ResNet50SpiderClassifier(BaseClassifier):
             return False, "import_failed"
 
         onnx_cands = self._find_onnx_candidates()
-        for onnx_cand in onnx_cands:
-            if self._try_load_onnx(onnx_cand):
-                return True, None
-
         pt_cands = self._find_pt_candidates()
-        last_err: Optional[str] = None
-        for pt_cand in pt_cands:
-            ok, err = self._load_pytorch_checkpoint(pt_cand)
-            if ok:
-                return True, None
-            last_err = err
-
         if not onnx_cands and not pt_cands:
             return False, "Spider ResNet-50 checkpoint not found"
-        return False, last_err or "load_failed"
+
+        return self.load_onnx_or_pytorch_with_preference(
+            self.torch,
+            onnx_cands,
+            pt_cands,
+            self._try_load_onnx,
+            self._load_pytorch_checkpoint,
+            runtime_pref="auto",
+        )
 
     def preprocess_batch(self, inputs: List[Any], modality: str) -> Tuple[Any, List[int]]:
         if modality != "image":

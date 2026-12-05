@@ -52,7 +52,7 @@ Always use self._log_to_stderr() or print(..., file=sys.stderr) for debug loggin
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Optional, Set, Tuple
 from pathlib import Path
 import os
 import sys
@@ -640,6 +640,129 @@ class BaseClassifier(ABC):
         if "int8" in Path(onnx_path).stem.lower():
             filtered = [p for p in filtered if p != "DmlExecutionProvider"]
         return filtered or ["CPUExecutionProvider"]
+
+    @staticmethod
+    def ensure_cuda_dll_paths() -> None:
+        """Expose PyTorch's bundled CUDA/cuDNN DLLs so ONNX Runtime GPU loads cleanly on Windows."""
+        if sys.platform != "win32":
+            return
+        try:
+            import importlib.util
+
+            spec = importlib.util.find_spec("torch")
+            if spec and spec.origin:
+                lib_dir = Path(spec.origin).resolve().parent / "lib"
+                if lib_dir.is_dir():
+                    lib_str = str(lib_dir)
+                    if hasattr(os, "add_dll_directory"):
+                        try:
+                            os.add_dll_directory(lib_str)
+                        except Exception:
+                            pass
+                    path_env = os.environ.get("PATH", "")
+                    if lib_str.lower() not in path_env.lower():
+                        os.environ["PATH"] = f"{lib_str}{os.pathsep}{path_env}"
+        except Exception:
+            pass
+
+    @staticmethod
+    def has_hardware_pytorch_backend(torch_module: Any) -> bool:
+        """Return True if PyTorch can execute on a local GPU (CUDA, MPS, or DirectML)."""
+        if torch_module is None:
+            return False
+        try:
+            if torch_module.cuda.is_available():
+                return True
+        except Exception:
+            pass
+        try:
+            if hasattr(torch_module.backends, "mps") and torch_module.backends.mps.is_available():
+                return True
+        except Exception:
+            pass
+        try:
+            import torch_directml  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def select_onnx_providers(onnx_path: Path, ort_module: Any, allow_cpu_fallback: bool = True) -> List[str]:
+        """Order ONNX Runtime execution providers, optionally excluding CPU fallback."""
+        avail = list(ort_module.get_available_providers() or [])
+        preferred = BaseClassifier.get_preferred_onnx_providers()
+        chosen = [p for p in preferred if p in avail]
+        chosen = BaseClassifier.filter_onnx_providers_for_model(onnx_path, chosen)
+        if not allow_cpu_fallback:
+            chosen = [p for p in chosen if p not in ("CPUExecutionProvider", "AzureExecutionProvider")]
+        elif not chosen:
+            chosen = ["CPUExecutionProvider"]
+        return chosen
+
+    def load_onnx_or_pytorch_with_preference(
+        self,
+        torch_module: Any,
+        onnx_cands: List[Path],
+        pt_cands: List[Path],
+        try_onnx_fn: Any,
+        try_pt_fn: Any,
+        runtime_pref: str = "auto",
+    ) -> Tuple[bool, Optional[str]]:
+        """Load ONNX or PyTorch weights using hardware capability and explicit user preference."""
+        pref = (runtime_pref or "auto").strip().lower()
+        last_err: Optional[str] = None
+
+        def _try_all_onnx(allow_cpu_fallback: bool) -> bool:
+            for onnx_cand in onnx_cands:
+                if try_onnx_fn(onnx_cand, allow_cpu_fallback):
+                    return True
+            return False
+
+        def _try_all_pt() -> bool:
+            nonlocal last_err
+            for pt_cand in pt_cands:
+                ok, err = try_pt_fn(pt_cand)
+                if ok:
+                    return True
+                last_err = err
+            return False
+
+        if pref == "pytorch":
+            if _try_all_pt():
+                return True, None
+            if _try_all_onnx(True):
+                return True, None
+        elif pref == "onnx":
+            if _try_all_onnx(True):
+                return True, None
+            if _try_all_pt():
+                return True, None
+        else:
+            # 1. Prefer native NVIDIA CUDA PyTorch (.pt) when available (BF16/FP16 GPU + GPU preprocessing)
+            has_cuda = False
+            try:
+                has_cuda = bool(torch_module is not None and torch_module.cuda.is_available())
+            except Exception:
+                has_cuda = False
+            if has_cuda and pt_cands and _try_all_pt():
+                return True, None
+
+            # 2. Try hardware-accelerated ONNX (CUDA / CoreML / QNN / OpenVINO / DirectML) before MPS/DML/CPU PyTorch
+            has_hw_pt = BaseClassifier.has_hardware_pytorch_backend(torch_module)
+            if _try_all_onnx(not (has_hw_pt and bool(pt_cands))):
+                return True, None
+
+            # 3. Try PyTorch GPU (MPS / DirectML) or fallback CPU if no hardware ONNX succeeded
+            if has_hw_pt and _try_all_pt():
+                return True, None
+
+            # 4. CPU ONNX (faster than CPU PyTorch for INT8 models), then CPU PyTorch last
+            if _try_all_onnx(True):
+                return True, None
+            if _try_all_pt():
+                return True, None
+
+        return False, last_err or "load_failed"
 
     def _ensure_imports_safely(self, import_dict: Dict[str, str]) -> bool:
         """

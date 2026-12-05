@@ -216,9 +216,17 @@ try {
     $cudaAvailable = & $venvPython -c "import torch; print(torch.cuda.is_available())" 2>$null
     if ($cudaAvailable -ne 'True') {
       Write-Host "Detected NVIDIA GPU ($($gpus -join ', ')). Installing CUDA-enabled PyTorch (cu128)..." -ForegroundColor Cyan
-      & $venvPython -m pip install --default-timeout=1000 torch torchvision --index-url https://download.pytorch.org/whl/cu128
+      & $venvPython -m pip install --force-reinstall --default-timeout=1000 torch torchvision --index-url https://download.pytorch.org/whl/cu128
     } else {
       Write-Host "NVIDIA CUDA PyTorch already active." -ForegroundColor Green
+    }
+    $ortCudaAvailable = & $venvPython -c "import os, pathlib, torch, onnxruntime as ort; lib=pathlib.Path(torch.__file__).parent/'lib'; os.add_dll_directory(str(lib)) if lib.is_dir() and hasattr(os,'add_dll_directory') else None; print('CUDAExecutionProvider' in ort.get_available_providers())" 2>$null
+    if ($ortCudaAvailable -ne 'True') {
+      Write-Host "Installing ONNX Runtime GPU (CUDAExecutionProvider) for NVIDIA GPU..." -ForegroundColor Cyan
+      & $venvPython -m pip uninstall -y onnxruntime 2>$null | Out-Null
+      & $venvPython -m pip install --upgrade --default-timeout=1000 onnxruntime-gpu
+    } else {
+      Write-Host "ONNX Runtime CUDAExecutionProvider already active." -ForegroundColor Green
     }
   } elseif ($hasSnapdragon) {
     $npuTitle = if ($npus -and $npus.Count -gt 0) { ($npus -join ', ') } else { "Qualcomm Hexagon NPU (45 TOPS Neural Processing Engine)" }

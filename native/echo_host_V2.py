@@ -2080,6 +2080,23 @@ def get_official_catalog_response(request_id: Optional[str] = None, force_remote
     return resp
 
 
+_cuda_torch_cached: Optional[bool] = None
+
+
+def _has_cuda_torch() -> bool:
+    """Return True if this host's Python environment can execute PyTorch on an NVIDIA CUDA GPU."""
+    global _cuda_torch_cached
+    if _cuda_torch_cached is not None:
+        return _cuda_torch_cached
+    try:
+        import torch
+
+        _cuda_torch_cached = bool(torch.cuda.is_available())
+    except Exception:
+        _cuda_torch_cached = False
+    return _cuda_torch_cached
+
+
 def download_official_model(model_id: str, request_id: Optional[str] = None, force_download: bool = False) -> Dict[str, Any]:
     if not model_id or not isinstance(model_id, str):
         resp = {"ok": False, "error": "Invalid modelId"}
@@ -2109,6 +2126,15 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
         return resp
 
     # The total download size is already known and displayed on the model tile
+    prefer_cuda_pt = _has_cuda_torch() and any(
+        str(fe.get("type") or "") == "weights_pt" for fe in files
+    )
+    if prefer_cuda_pt:
+        # On NVIDIA CUDA GPUs, prefer native FP16 PyTorch weights ahead of CPU/NPU ONNX weights
+        files = (
+            [fe for fe in files if str(fe.get("type") or "") == "weights_pt"]
+            + [fe for fe in files if str(fe.get("type") or "") != "weights_pt"]
+        )
     catalog_mb = float(target_model.get("size_mb") or 0.0)
     known_total_bytes = int(catalog_mb * 1024 * 1024) if catalog_mb > 0 else 0
 
@@ -2156,11 +2182,20 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
     _emit_progress(0, effective_total_bytes, pct_override=0)
     primary_weight_ok = False
 
+    def _is_skipped_weight_entry(fe: Dict[str, Any]) -> bool:
+        ft = str(fe.get("type") or "")
+        if prefer_cuda_pt:
+            return ft.startswith("weights_onnx") and primary_weight_ok
+        return bool(fe.get("fallback_weight")) and primary_weight_ok
+
     for file_idx, f_entry in enumerate(files):
         rel_path = f_entry.get("relative_path", "")
         ftype = str(f_entry.get("type") or "")
-        if f_entry.get("fallback_weight") and primary_weight_ok:
+        if _is_skipped_weight_entry(f_entry):
             continue
+        is_selected_weight = (
+            (ftype == "weights_pt") if prefer_cuda_pt else ftype.startswith("weights_onnx")
+        )
         primary_url = f_entry.get("url", "")
         fallback_url = f_entry.get("fallback_url", "")
         release_asset, _ = _resolve_release_asset_for_file(f_entry, latest_release)
@@ -2198,11 +2233,13 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
             cumulative_bytes += file_size
             if cumulative_bytes > effective_total_bytes:
                 effective_total_bytes = cumulative_bytes
-            is_last = (file_idx == total_files - 1) or all(ff.get("fallback_weight") for ff in files[file_idx + 1:])
+            if is_selected_weight:
+                primary_weight_ok = True
+            is_last = (file_idx == total_files - 1) or all(
+                _is_skipped_weight_entry(ff) for ff in files[file_idx + 1:]
+            )
             _emit_progress(cumulative_bytes, effective_total_bytes, pct_override=100 if is_last else None)
             downloaded_files.append(rel_path)
-            if ftype.startswith("weights_onnx"):
-                primary_weight_ok = True
             continue
 
         urls_to_try = [primary_url]
@@ -2244,7 +2281,7 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
                         os.replace(tmp_path, dest_path)
                         success = True
                         downloaded_files.append(rel_path)
-                        if ftype.startswith("weights_onnx"):
+                        if is_selected_weight:
                             primary_weight_ok = True
                         actual_size = dest_path.stat().st_size
                         drift = actual_size - file_bytes_so_far
@@ -2253,7 +2290,9 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
                             if cumulative_bytes > effective_total_bytes:
                                 effective_total_bytes = cumulative_bytes
                         log(f"[Downloader] Successfully downloaded {dest_path.name} ({actual_size} bytes)")
-                        is_last = (file_idx == total_files - 1) or (primary_weight_ok and all(ff.get("fallback_weight") for ff in files[file_idx + 1:]))
+                        is_last = (file_idx == total_files - 1) or (
+                            primary_weight_ok and all(_is_skipped_weight_entry(ff) for ff in files[file_idx + 1:])
+                        )
                         raw_pct = int((cumulative_bytes / effective_total_bytes) * 100) if effective_total_bytes > 0 else (100 if is_last else 0)
                         _emit_progress(cumulative_bytes, effective_total_bytes, pct_override=100 if is_last else min(99, raw_pct))
                         break
@@ -2540,8 +2579,14 @@ def _compare_classifiers_with_release(
         mid = str(m.get("id"))
         if mid not in installed_ids:
             continue
+        files_list = m.get("files") or []
+        has_fallback_weight = any(
+            fe.get("fallback_weight")
+            and (_resolve_safe_repo_path(str(fe.get("relative_path") or "")) or Path("")).is_file()
+            for fe in files_list
+        )
         changed_files: List[str] = []
-        for f_entry in m.get("files") or []:
+        for f_entry in files_list:
             rel_path = str(f_entry.get("relative_path") or "")
             if not rel_path:
                 continue
@@ -2550,6 +2595,10 @@ def _compare_classifiers_with_release(
                 continue
             local_path = _resolve_safe_repo_path(rel_path)
             if local_path is None or not local_path.is_file():
+                if not f_entry.get("required", True):
+                    continue
+                if has_fallback_weight and str(f_entry.get("type") or "").startswith("weights_onnx"):
+                    continue
                 changed_files.append(asset_name)
                 continue
             expected_digest = asset.get("digest")

@@ -41,6 +41,7 @@ class HeimdallBaseClassifier(BaseClassifier):
 
     def __init__(self, model_path: Optional[Path] = None) -> None:
         super().__init__(model_path)
+        self._configured_model_path = model_path
         self.torch = None
         self.F = None
         self.np = None
@@ -155,10 +156,16 @@ class HeimdallBaseClassifier(BaseClassifier):
         if self.model_path and Path(self.model_path).exists():
             return Path(self.model_path)
 
+        pt_cands = self._find_pt_candidates()
         onnx_cands = self._find_onnx_candidates()
+        if self.torch is not None:
+            try:
+                if self.torch.cuda.is_available() and pt_cands:
+                    return pt_cands[0]
+            except Exception:
+                pass
         if onnx_cands:
             return onnx_cands[0]
-        pt_cands = self._find_pt_candidates()
         if pt_cands:
             return pt_cands[0]
         return None
@@ -261,20 +268,20 @@ class HeimdallBaseClassifier(BaseClassifier):
         session.run(None, self._make_onnx_dummy_feed(session))
         return session
 
-    def _try_load_onnx(self, onnx_path: Path) -> bool:
+    def _try_load_onnx(self, onnx_path: Path, allow_cpu_fallback: bool = True) -> bool:
         try:
+            BaseClassifier.ensure_cuda_dll_paths()
             import onnxruntime as ort
 
-            avail = ort.get_available_providers()
-            preferred = BaseClassifier.get_preferred_onnx_providers()
-            chosen = [p for p in preferred if p in avail] or ["CPUExecutionProvider"]
-            chosen = BaseClassifier.filter_onnx_providers_for_model(onnx_path, chosen)
+            chosen = BaseClassifier.select_onnx_providers(onnx_path, ort, allow_cpu_fallback=allow_cpu_fallback)
+            if not chosen:
+                return False
             opts = BaseClassifier.get_onnx_provider_options(chosen)
             session = None
             try:
                 session = self._create_verified_onnx_session(onnx_path, chosen, opts)
             except Exception as ep_exc:
-                if chosen != ["CPUExecutionProvider"]:
+                if allow_cpu_fallback and chosen != ["CPUExecutionProvider"]:
                     self._log(f"ONNX provider {chosen} failed ({ep_exc}); retrying CPUExecutionProvider")
                     session = self._create_verified_onnx_session(onnx_path, ["CPUExecutionProvider"], None)
                 else:
@@ -390,6 +397,35 @@ class HeimdallBaseClassifier(BaseClassifier):
             self._log(f"Failed to load {self.MODEL_NAME} PyTorch checkpoint: {exc}")
             return False, f"load_failed: {exc}"
 
+    def unload_model(self) -> None:
+        super().unload_model()
+        self.model_path = self._configured_model_path
+
+    def on_arguments_changed(self, args: Dict[str, Any]) -> None:
+        if not self._is_loaded:
+            return
+        pref = str((args or {}).get("runtime") or "auto").strip().lower()
+        need_reload = False
+        if pref == "pytorch" and self.ort_session is not None and self._find_pt_candidates():
+            need_reload = True
+        elif pref == "onnx" and self.ort_session is None and self._find_onnx_candidates():
+            need_reload = True
+        elif (
+            pref == "auto"
+            and self.ort_session is not None
+            and self._device_info.get("backend") == "CPU"
+            and self.torch is not None
+        ):
+            try:
+                if self.torch.cuda.is_available() and self._find_pt_candidates():
+                    need_reload = True
+            except Exception:
+                pass
+        if need_reload:
+            self._log(f"Switching runtime backend for runtime='{pref}'")
+            self.unload_model()
+            self.load_model()
+
     def load_model(self) -> Tuple[bool, Optional[str]]:
         if self._is_loaded:
             return True, None
@@ -397,22 +433,20 @@ class HeimdallBaseClassifier(BaseClassifier):
             return False, "import_failed"
 
         onnx_cands = self._find_onnx_candidates()
-        for onnx_cand in onnx_cands:
-            if self._try_load_onnx(onnx_cand):
-                return True, None
-
         pt_cands = self._find_pt_candidates()
-        last_err: Optional[str] = None
-        for pt_cand in pt_cands:
-            ok, err = self._load_pytorch_checkpoint(pt_cand)
-            if ok:
-                return True, None
-            last_err = err
-
         if not onnx_cands and not pt_cands:
             fallback_name = self.CHECKPOINT_CANDIDATES[-1] if self.CHECKPOINT_CANDIDATES else "checkpoint.pt"
             return False, f"{self.MODEL_NAME} checkpoint not found (place {fallback_name} in native/classifiers/)"
-        return False, last_err or "load_failed"
+
+        runtime_pref = str(self._active_args.get("runtime") or "auto").strip().lower()
+        return self.load_onnx_or_pytorch_with_preference(
+            self.torch,
+            onnx_cands,
+            pt_cands,
+            self._try_load_onnx,
+            self._load_pytorch_checkpoint,
+            runtime_pref=runtime_pref,
+        )
 
     def _prepare_pair_gpu(self, img: Any) -> Tuple[Any, Any]:
         """Hardware-adaptive image preprocessor executing directly on target device."""

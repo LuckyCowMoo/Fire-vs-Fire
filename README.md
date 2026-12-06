@@ -14,9 +14,9 @@ Chrome:
 [https://chromewebstore.google.com/detail/fire-vs-fire/edenejcphnkefnicbnfgeidiihhbiiaa?authuser=0&hl=en-GB
 ](url)
 
-edge coming soon,
+works for windows and mac devices
 
-apple support coming soon,
+edge coming soon,
 
 other browsers as requested,
 
@@ -27,11 +27,8 @@ please see my full report
 [https://1drv.ms/w/c/3e7335be94f967ac/IQB7488XHN9mS7t6emHDvZ4jAfCdAYI1SlWUjTnl4B16fzg?e=8bVVBt
 ](url)
 
-see a demonstration video here:
-[https://drive.google.com/file/d/1KiV8BoDedtRiSCtTxeWaV_HGD5Qx4AB8/view?usp=drive_link
-](url)
-the version seen here is extremaley outdated, accuracy, speed, UI, accessibility , and more have been 
-greatly improved since
+promotional video:
+[https://youtu.be/ffUaUoMRYms](url)
 
 ## Disclaimer
 

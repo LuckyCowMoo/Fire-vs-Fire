@@ -28,7 +28,8 @@ please see my full report
 ](url)
 
 promotional video:
-[https://youtu.be/ffUaUoMRYms](url)
+[https://www.youtube.com/watch?v=ffUaUoMRYms
+](url)
 
 ## Disclaimer
 

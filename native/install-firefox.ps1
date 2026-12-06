@@ -280,6 +280,60 @@ function Ensure-Venv {
   return $venvPython
 }
 
+function Ensure-VcRedist {
+    param([string]$SystemDir = (Join-Path $env:SystemRoot 'System32'))
+
+    $requiredDlls = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
+    $missing = @($requiredDlls | Where-Object { !(Test-Path (Join-Path $SystemDir $_)) })
+    if ($missing.Count -eq 0) {
+        Write-Host 'Microsoft Visual C++ 2015-2022 Redistributable: present.' -ForegroundColor DarkGray
+        return $true
+    }
+
+    Write-Host ("Microsoft Visual C++ Redistributable missing ({0}). Installing..." -f ($missing -join ', ')) -ForegroundColor Yellow
+
+    $isArm64 = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64')
+    $arch = if ($isArm64) { 'arm64' } else { 'x64' }
+    $vcUrl = "https://aka.ms/vs/17/release/vc_redist.$arch.exe"
+    $vcExe = Join-Path $env:TEMP ("fvf-vc_redist.$arch-" + [guid]::NewGuid().ToString('N') + '.exe')
+
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $vcUrl -OutFile $vcExe -UseBasicParsing
+
+        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $vcArgs = if ($isAdmin) { @('/install', '/quiet', '/norestart') } else { @('/install', '/passive', '/norestart') }
+        $startParams = @{
+            FilePath     = $vcExe
+            ArgumentList = $vcArgs
+            Wait         = $true
+            PassThru     = $true
+        }
+        if (-not $isAdmin) {
+            Write-Host 'Approve the UAC prompt to install the Visual C++ Runtime...' -ForegroundColor Cyan
+            $startParams['Verb'] = 'RunAs'
+        }
+
+        $proc = Start-Process @startParams
+        if ($proc.ExitCode -in 0, 1638, 1641, 3010) {
+            if ($proc.ExitCode -in 1641, 3010) {
+                Write-Host 'Visual C++ Runtime installed (a restart may be required).' -ForegroundColor Yellow
+            } else {
+                Write-Host 'Visual C++ Runtime installed.' -ForegroundColor Green
+            }
+            return $true
+        }
+
+        Write-Host "Visual C++ Runtime installer exited with code $($proc.ExitCode). If PyTorch/ONNX fail to load DLLs, install manually from: $vcUrl" -ForegroundColor Yellow
+        return $false
+    } catch {
+        Write-Host "Could not install Visual C++ Runtime automatically ($($_.Exception.Message)). If PyTorch/ONNX fail to load DLLs, install manually from: $vcUrl" -ForegroundColor Yellow
+        return $false
+    } finally {
+        if (Test-Path $vcExe) { Remove-Item $vcExe -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $manifestPath = Join-Path $scriptRoot 'manifest.firefox.json'
 $echoHostPath = Join-Path $scriptRoot 'echo_host_V2.py'
@@ -294,6 +348,7 @@ if (!(Test-Path $echoHostPath)) { throw "Host script not found: $echoHostPath" }
 if (!(Test-Path $runHostPath)) { throw "Host runner not found: $runHostPath" }
 if (!(Test-Path $requirementsPath)) { throw "Requirements file not found: $requirementsPath" }
 
+[void](Ensure-VcRedist)
 $pythonExe = Resolve-PythonPath -ExplicitPath $PythonPath -RepoRoot $repoRoot
 $venvPython = Ensure-Venv -BasePython $pythonExe -VenvPath $venvRoot
 $resolvedExtensionId = Resolve-ExtensionId -ManifestPath $extensionManifestPath -ExplicitId $ExtensionId -NativeManifestPath $manifestPath

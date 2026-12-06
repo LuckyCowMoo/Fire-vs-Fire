@@ -77,6 +77,13 @@ find_python() {
     )
   fi
 
+  local local_py_dir="$REPO_ROOT/.python"
+  if [ -d "$local_py_dir" ]; then
+    while IFS= read -r local_bin; do
+      [ -n "$local_bin" ] && candidates+=("$local_bin")
+    done < <(find "$local_py_dir" -maxdepth 4 -type f -name 'python3*' 2>/dev/null | sort -r)
+  fi
+
   local res=""
   for c in "${candidates[@]}"; do
     if res="$(check_python_candidate "$c")"; then
@@ -87,20 +94,61 @@ find_python() {
   return 1
 }
 
+install_portable_python_311() {
+  local uv_target
+  if [ "$ARCH" = "x86_64" ]; then
+    uv_target="x86_64-apple-darwin"
+  else
+    uv_target="aarch64-apple-darwin"
+  fi
+
+  local uv_dir="$REPO_ROOT/.uv"
+  local py_dir="$REPO_ROOT/.python"
+  local uv_bin=""
+
+  if [ -d "$uv_dir" ]; then
+    uv_bin="$(find "$uv_dir" -maxdepth 3 -type f -name 'uv' 2>/dev/null | head -n 1 || true)"
+  fi
+
+  if [ -z "$uv_bin" ] || [ ! -x "$uv_bin" ]; then
+    local uv_tar
+    uv_tar="$(mktemp /tmp/fvf_uv.XXXXXX.tar.gz)"
+    local uv_url="https://github.com/astral-sh/uv/releases/latest/download/uv-${uv_target}.tar.gz"
+    echo "Python 3.10+ not found. Auto-downloading standalone Python 3.11 ($uv_target)..."
+    if ! curl -fsSL "$uv_url" -o "$uv_tar"; then
+      rm -f "$uv_tar"
+      return 1
+    fi
+    mkdir -p "$uv_dir"
+    tar -xzf "$uv_tar" -C "$uv_dir"
+    rm -f "$uv_tar"
+    uv_bin="$(find "$uv_dir" -maxdepth 3 -type f -name 'uv' 2>/dev/null | head -n 1 || true)"
+    [ -n "$uv_bin" ] && chmod +x "$uv_bin" || true
+  fi
+
+  [ -n "$uv_bin" ] && [ -x "$uv_bin" ] || return 1
+  mkdir -p "$py_dir"
+  "$uv_bin" python install 3.11 --install-dir "$py_dir" --no-progress
+}
+
 PY_FOUND="$(find_python || true)"
 if [ -z "$PY_FOUND" ]; then
   if command -v brew >/dev/null 2>&1; then
     echo "Python 3.10+ not found. Installing python@3.11 via Homebrew..."
-    brew install python@3.11
+    brew install python@3.11 || true
     PY_FOUND="$(find_python || true)"
   fi
 fi
 
 if [ -z "$PY_FOUND" ]; then
+  install_portable_python_311 || true
+  PY_FOUND="$(find_python || true)"
+fi
+
+if [ -z "$PY_FOUND" ]; then
   echo ""
-  echo "[!] Python 3.10 or newer is required (macOS built-in Python 3.9 is not supported)."
-  echo "    Install Python 3.11 or 3.12 from: https://www.python.org/downloads/macos/"
-  echo "    Or with Homebrew: brew install python@3.11"
+  echo "[!] Could not find or auto-install Python 3.10+."
+  echo "    Check your internet connection, or install Python 3.11 from: https://www.python.org/downloads/macos/"
   exit 1
 fi
 

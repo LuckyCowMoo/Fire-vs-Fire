@@ -13,24 +13,142 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function Test-PythonExecutable {
+  param(
+    [string]$Candidate,
+    [bool]$RequireArm64 = $false
+  )
+  if (-not $Candidate -or -not (Test-Path $Candidate)) { return $null }
+  if ($Candidate -like '*\WindowsApps\*') { return $null }
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $probe = & $Candidate -c "import sys, platform; print(f'{sys.version_info.major}|{sys.version_info.minor}|{sys.executable}|{platform.machine()}')" 2>$null
+    $exitCode = $LASTEXITCODE
+  } catch {
+    $probe = $null
+    $exitCode = 1
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if ($exitCode -ne 0 -or -not $probe) { return $null }
+  $parts = ([string]($probe | Select-Object -First 1)).Trim().Split('|')
+  if ($parts.Count -lt 4) { return $null }
+  $maj = 0; $min = 0
+  if (-not [int]::TryParse($parts[0], [ref]$maj) -or -not [int]::TryParse($parts[1], [ref]$min)) { return $null }
+  if ($maj -ne 3 -or $min -lt 10) { return $null }
+  $mach = $parts[3].Trim().ToUpperInvariant()
+  if ($RequireArm64 -and $mach -notmatch 'ARM64|AARCH64') { return $null }
+  return $parts[2].Trim()
+}
+
+function Install-PortablePython311 {
+  param([string]$RepoRoot)
+  $isArm64 = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64')
+  $uvTarget = if ($isArm64) { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+  $uvDir = Join-Path $RepoRoot '.uv'
+  $pyInstallDir = Join-Path $RepoRoot '.python'
+
+  if (Test-Path $pyInstallDir) {
+    $existingManaged = Get-ChildItem -Path $pyInstallDir -Filter 'python.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+    $validManaged = Test-PythonExecutable -Candidate $existingManaged -RequireArm64:$isArm64
+    if ($validManaged) { return $validManaged }
+  }
+
+  Write-Host "`nNo compatible Python 3.10+ found. Auto-downloading standalone Python 3.11 ($uvTarget)..." -ForegroundColor Cyan
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+  $uvExe = Get-ChildItem -Path $uvDir -Filter 'uv.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+  if (-not $uvExe) {
+    $uvZip = Join-Path $env:TEMP ("fvf_uv_" + $PID + ".zip")
+    $uvUrl = "https://github.com/astral-sh/uv/releases/latest/download/uv-$uvTarget.zip"
+    try {
+      Invoke-WebRequest -Uri $uvUrl -OutFile $uvZip -UseBasicParsing
+      New-Item -ItemType Directory -Force -Path $uvDir | Out-Null
+      Expand-Archive -Path $uvZip -DestinationPath $uvDir -Force
+    } finally {
+      if (Test-Path $uvZip) { Remove-Item -Force $uvZip -ErrorAction SilentlyContinue }
+    }
+    $uvExe = Get-ChildItem -Path $uvDir -Filter 'uv.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+  }
+  if (-not $uvExe) {
+    throw "Failed to obtain uv bootstrapper from GitHub."
+  }
+
+  New-Item -ItemType Directory -Force -Path $pyInstallDir | Out-Null
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $uvExe python install 3.11 --install-dir $pyInstallDir --no-progress
+    $uvExit = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if ($uvExit -ne 0) {
+    throw "uv python install 3.11 failed with exit code $uvExit"
+  }
+
+  $installedPy = Get-ChildItem -Path $pyInstallDir -Filter 'python.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+  $verified = Test-PythonExecutable -Candidate $installedPy -RequireArm64:$isArm64
+  if (-not $verified) {
+    throw "Auto-installed Python 3.11 could not be verified under $pyInstallDir"
+  }
+  Write-Host "Standalone Python ready: $verified" -ForegroundColor Green
+  return $verified
+}
+
 function Resolve-PythonPath {
-  param([string]$ExplicitPath)
-  if ($ExplicitPath -and (Test-Path $ExplicitPath)) { return (Resolve-Path $ExplicitPath).Path }
-  # Try Python launcher (prefer 3.11)
-  try {
-    $pyExe = (Get-Command py -ErrorAction Stop).Source
-    $resolved = & $pyExe -3.11 -c "import sys; print(sys.executable)" | Select-Object -First 1
-    if ($resolved) { return $resolved }
-    $resolved = & $pyExe -3 -c "import sys; print(sys.executable)" | Select-Object -First 1
-    if ($resolved) { return $resolved }
+  param(
+    [string]$ExplicitPath,
+    [string]$RepoRoot
+  )
+  $isArm64 = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64')
+
+  if ($ExplicitPath) {
+    $valid = Test-PythonExecutable -Candidate $ExplicitPath
+    if ($valid) { return $valid }
+    if (Test-Path $ExplicitPath) { return (Resolve-Path $ExplicitPath).Path }
   }
-  catch {}
-  try {
-    $cmd = Get-Command python -ErrorAction Stop
-    return $cmd.Source
+
+  # 1. Check already-provisioned local portable Python under .python/
+  $localPyDir = Join-Path $RepoRoot '.python'
+  if (Test-Path $localPyDir) {
+    $localPy = Get-ChildItem -Path $localPyDir -Filter 'python.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+    $validLocal = Test-PythonExecutable -Candidate $localPy -RequireArm64:$isArm64
+    if ($validLocal) { return $validLocal }
   }
-  catch {}
-  throw 'Python not found. Provide -PythonPath or install Python 3.'
+
+  # 2. Check existing system Python 3.10+ via py launcher
+  try {
+    $pyLauncher = (Get-Command py -ErrorAction Stop).Source
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      foreach ($verFlag in @('-3.11', '-3.12', '-3.10', '-3')) {
+        $resolved = & $pyLauncher $verFlag -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1
+        if ($LASTEXITCODE -eq 0 -and $resolved) {
+          $valid = Test-PythonExecutable -Candidate $resolved.Trim() -RequireArm64:$isArm64
+          if ($valid) { return $valid }
+        }
+      }
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+  } catch {}
+
+  # 3. Check python.exe / python3.exe on PATH (skipping WindowsApps store stub)
+  foreach ($cmdName in @('python', 'python3')) {
+    try {
+      $cmds = @(Get-Command $cmdName -All -ErrorAction Stop)
+      foreach ($c in $cmds) {
+        $valid = Test-PythonExecutable -Candidate $c.Source -RequireArm64:$isArm64
+        if ($valid) { return $valid }
+      }
+    } catch {}
+  }
+
+  # 4. Auto-download portable standalone Python 3.11 cleanly into .python/
+  return (Install-PortablePython311 -RepoRoot $RepoRoot)
 }
 
 function Resolve-ExtensionId {
@@ -132,16 +250,32 @@ function Discover-InstalledChromiumExtensionIds {
 
 function Ensure-Venv {
   param([string]$BasePython, [string]$VenvPath)
-  if (!(Test-Path $VenvPath)) {
-    Write-Host "Creating virtual environment at: $VenvPath"
-    & $BasePython -m venv $VenvPath
-    if ($LASTEXITCODE -ne 0) {
+  $venvPython = Join-Path $VenvPath 'Scripts\python.exe'
+  $recreate = $false
+  if (!(Test-Path $venvPython)) {
+    $recreate = $true
+  } elseif (-not (Test-PythonExecutable -Candidate $venvPython)) {
+    $recreate = $true
+  }
+
+  if ($recreate) {
+    if (Test-Path $VenvPath) {
+      Write-Host "Recreating Python virtual environment at: $VenvPath"
+      Remove-Item -Recurse -Force $VenvPath -ErrorAction SilentlyContinue
+    } else {
+      Write-Host "Creating virtual environment at: $VenvPath"
+    }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      & $BasePython -m venv $VenvPath
+      $venvExit = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    if ($venvExit -ne 0 -or !(Test-Path $venvPython)) {
       throw "Failed to create virtual environment at $VenvPath"
     }
-  }
-  $venvPython = Join-Path $VenvPath 'Scripts\python.exe'
-  if (!(Test-Path $venvPython)) {
-    throw "Venv python not found at $venvPython"
   }
   return $venvPython
 }
@@ -160,7 +294,7 @@ if (!(Test-Path $echoHostPath)) { throw "Host script not found: $echoHostPath" }
 if (!(Test-Path $runHostPath)) { throw "Host runner not found: $runHostPath" }
 if (!(Test-Path $requirementsPath)) { throw "Requirements file not found: $requirementsPath" }
 
-$pythonExe = Resolve-PythonPath -ExplicitPath $PythonPath
+$pythonExe = Resolve-PythonPath -ExplicitPath $PythonPath -RepoRoot $repoRoot
 $venvPython = Ensure-Venv -BasePython $pythonExe -VenvPath $venvRoot
 $resolvedExtensionId = Resolve-ExtensionId -ManifestPath $extensionManifestPath -ExplicitId $ExtensionId -NativeManifestPath $manifestPath
 if (-not $resolvedExtensionId) {

@@ -11,7 +11,7 @@ echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0native\install-firefox.ps1" -ExtensionId "firevsfire@luckycowmoo.github.io"
 if %ERRORLEVEL% NEQ 0 (
     echo.
-    echo [!] Setup encountered an issue. Please ensure Python 3.10+ is installed.
+    echo [!] Setup encountered an issue. Review the details above ^(an internet connection is required to auto-install Python/dependencies^).
     pause
     exit /b %ERRORLEVEL%
 )

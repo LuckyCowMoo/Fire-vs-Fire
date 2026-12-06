@@ -21,6 +21,7 @@ const libraryBatchInflight = new Map();
 // Per-page used replacement keys ("${pageSessionId}|${libraryId}" -> Set<string>) so no image repeats on one page unless exhausted
 const pageUsedImageKeys = new Map();
 const MAX_RAM_POOL_IMAGES = 90;
+const MAX_CACHED_LIBRARIES = 4;
 const MAX_PAGE_USED_SESSIONS = 60;
 // Short-lived cancellation map ("${pageId}|${itemId}" -> timestamp) so superseded fetches abort before submit
 const supersededItemKeys = new Map();
@@ -166,7 +167,18 @@ function fetchLibraryBatchIntoCache(libraryId, count = 6, targetAspect = null, e
         if (entry.images.length > MAX_RAM_POOL_IMAGES) {
           entry.images = entry.images.slice(entry.images.length - MAX_RAM_POOL_IMAGES);
         }
+        if (libraryBatchCache.has(libraryId)) {
+          libraryBatchCache.delete(libraryId);
+        }
         libraryBatchCache.set(libraryId, entry);
+        while (libraryBatchCache.size > MAX_CACHED_LIBRARIES) {
+          const oldestLib = libraryBatchCache.keys().next().value;
+          if (oldestLib && oldestLib !== libraryId) {
+            libraryBatchCache.delete(oldestLib);
+          } else {
+            break;
+          }
+        }
         return {
           addedCount,
           remainingCount: typeof res.remainingCount === 'number' ? res.remainingCount : 0,
@@ -190,25 +202,43 @@ async function getCachedReplacementImage(libraryId, aspectRatio, seed, pageSessi
     return { ok: false, error: 'Missing libraryId' };
   }
   const usedSet = getPageUsedSet(pageSessionId, libraryId);
-  const entry = libraryBatchCache.get(libraryId);
-  const pool = entry ? entry.images : [];
-  const totalCount = entry ? entry.totalCount : 0;
-  let available = pool.filter((img) => {
-    const k = img && (img.imageKey || img.dataUrl);
-    return Boolean(k && !usedSet.has(k));
-  });
+  const getAvailablePool = () => {
+    const entry = libraryBatchCache.get(libraryId);
+    const pool = entry ? entry.images : [];
+    const totalCount = entry ? entry.totalCount : 0;
+    const available = pool.filter((img) => {
+      const k = img && (img.imageKey || img.dataUrl);
+      return Boolean(k && !usedSet.has(k));
+    });
+    return { entry, pool, totalCount, available };
+  };
+
+  let { pool, totalCount, available } = getAvailablePool();
+
+  // Coalesce concurrent cold-cache requests for a newly selected library into one batch transfer
+  if (available.length === 0) {
+    const poolKeys = pool.map((img) => img && (img.imageKey || img.dataUrl)).filter(Boolean);
+    await fetchLibraryBatchIntoCache(
+      libraryId,
+      16,
+      normalizeAspect(aspectRatio),
+      Array.from(new Set([...usedSet, ...poolKeys]))
+    ).catch(() => {});
+    ({ pool, totalCount, available } = getAvailablePool());
+  }
 
   if (available.length > 0) {
     const match = pickClosestUnusedFromPool(available, aspectRatio, seed);
     const canFindBetterOnDisk =
-      match.dist > 0.35 &&
-      (totalCount === 0 || (usedSet.size + available.length) < totalCount);
+      match.dist > 0.45 &&
+      (totalCount === 0 || (usedSet.size + available.length) < totalCount) &&
+      available.length <= 4;
     if (!canFindBetterOnDisk) {
       const chosenKey = match.item.imageKey || match.item.dataUrl;
       usedSet.add(chosenKey);
-      if (available.length <= 3 && !libraryBatchInflight.has(libraryId) && (totalCount === 0 || (usedSet.size + available.length - 1) < totalCount)) {
+      if (available.length <= 4 && !libraryBatchInflight.has(libraryId) && (totalCount === 0 || (usedSet.size + available.length - 1) < totalCount)) {
         const poolKeys = pool.map((img) => img && (img.imageKey || img.dataUrl)).filter(Boolean);
-        fetchLibraryBatchIntoCache(libraryId, 6, normalizeAspect(aspectRatio), Array.from(new Set([...usedSet, ...poolKeys]))).catch(() => {});
+        fetchLibraryBatchIntoCache(libraryId, 12, normalizeAspect(aspectRatio), Array.from(new Set([...usedSet, ...poolKeys]))).catch(() => {});
       }
       return formatReplacementResult(match.item, libraryId);
     }

@@ -208,6 +208,8 @@
   }
 
   const activeCrossfadeGhosts = new WeakMap();
+  let activeCrossfadeGhostCount = 0;
+  const MAX_ACTIVE_CROSSFADE_GHOSTS = 10;
 
   function clearCrossfadeGhost(element) {
     const entry = activeCrossfadeGhosts.get(element);
@@ -220,6 +222,7 @@
       entry.ghost.remove();
     }
     activeCrossfadeGhosts.delete(element);
+    activeCrossfadeGhostCount = Math.max(0, activeCrossfadeGhostCount - 1);
   }
 
   function isElementInViewportForFade(element) {
@@ -233,6 +236,7 @@
   }
 
   function snapshotVisualOverlay(element) {
+    if (activeCrossfadeGhostCount >= MAX_ACTIVE_CROSSFADE_GHOSTS) return null;
     if (!isElementInViewportForFade(element)) return null;
     const oldSrc = element.currentSrc || element.src || '';
     if (!oldSrc) return null;
@@ -283,6 +287,7 @@
 
     const entry = { ghost, scrollHandler, timer: null };
     activeCrossfadeGhosts.set(element, entry);
+    activeCrossfadeGhostCount += 1;
     return entry;
   }
 
@@ -505,14 +510,70 @@
     return 'off';
   }
 
+  function isUsableOverlayContainer(el) {
+    if (!el || !(el instanceof Element)) return false;
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (!tag || tag === 'picture' || tag === 'html' || tag === 'body') return false;
+    // Appending light-DOM children to a Shadow DOM host hides them unless slotted.
+    if (el.shadowRoot) return false;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (
+          cs.display === 'inline' ||
+          cs.display === 'contents' ||
+          cs.display === 'none' ||
+          parseFloat(cs.opacity || '1') <= 0.02
+        ) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function getOverlayContainer(imgEl) {
     if (!imgEl || !(imgEl instanceof Element)) return null;
+    const imgRect = typeof imgEl.getBoundingClientRect === 'function' ? imgEl.getBoundingClientRect() : null;
+    const hasImgBox = Boolean(imgRect && imgRect.width >= 8 && imgRect.height >= 8);
+
+    // Prefer the outermost box-matching ancestor up to 4 levels so custom wrappers
+    // (e.g. YouTube <yt-image>, <a id="thumbnail">, <yt-thumbnail-view-model>) host
+    // the badge above native thumbnail overlays without picking inline <a> or full cards.
+    let bestTight = null;
+    let firstValid = null;
+    let cur = imgEl.parentElement;
+    for (let depth = 0; cur && depth < 5; depth += 1) {
+      if (isUsableOverlayContainer(cur)) {
+        if (!firstValid) firstValid = cur;
+        if (hasImgBox && typeof cur.getBoundingClientRect === 'function') {
+          const r = cur.getBoundingClientRect();
+          const fitsImg =
+            r.width >= imgRect.width - 4 &&
+            r.height >= imgRect.height - 4 &&
+            r.width <= imgRect.width + 32 &&
+            r.height <= imgRect.height + 32;
+          if (fitsImg) {
+            bestTight = cur;
+          } else if (bestTight) {
+            break;
+          }
+        }
+      }
+      cur = cur.parentElement;
+    }
+
+    if (bestTight) return bestTight;
+    if (firstValid) return firstValid;
+
     const preferred = imgEl.closest('figure, a, div, article, section');
-    if (preferred && preferred.tagName.toLowerCase() !== 'picture') {
+    if (preferred && preferred.tagName.toLowerCase() !== 'picture' && !preferred.shadowRoot) {
       return preferred;
     }
     const parent = imgEl.parentElement;
-    if (parent && parent.tagName.toLowerCase() !== 'picture') return parent;
+    if (parent && parent.tagName.toLowerCase() !== 'picture' && !parent.shadowRoot) return parent;
     return null;
   }
 
@@ -533,7 +594,7 @@
     getImageBadgeIds(element).forEach((badgeId) => {
       const badge = badgeId ? document.getElementById(badgeId) : null;
       if (badge) {
-        badge.style.opacity = opacity;
+        badge.style.setProperty('opacity', opacity, 'important');
       }
     });
   }
@@ -589,6 +650,7 @@
     if (element.dataset) {
       delete element.dataset.badgeIds;
       delete element.dataset.badgeId;
+      delete element.dataset.fvfBadgeSig;
       delete element.dataset.aiImageStyle;
       delete element.dataset.aiToggleAttached;
       delete element.dataset.aiPreview;
@@ -806,50 +868,62 @@
     syncMirroredBackdropBorder(element, bw, borderColor);
 
     const showBadge = badgeMode !== 'off';
-    getImageBadgeIds(element).forEach((badgeId) => {
-      const existingBadge = badgeId ? document.getElementById(badgeId) : null;
-      if (existingBadge) existingBadge.remove();
-    });
-    if (element.dataset) {
-      delete element.dataset.badgeIds;
-      delete element.dataset.badgeId;
-    }
+    const badgeVisibleNow = isHoverActive ? badgeMode === 'always' : showBadge;
+    const targetContainer = showBadge ? getOverlayContainer(element) : null;
+    const badgeEntries = showBadge
+      ? matched.map(({ cfg, score, displayLabel }) => ({
+          label: cfg?.name || displayLabel || badgeLabel || 'AI generated',
+          score,
+          color: cfg?.styles?.image?.borderColor || borderColor
+        }))
+      : [];
+    const badgeSig = showBadge ? JSON.stringify(badgeEntries) : '';
+    const existingBadgeIds = getImageBadgeIds(element);
+    const existingBadges = existingBadgeIds
+      .map((badgeId) => (badgeId ? document.getElementById(badgeId) : null))
+      .filter(Boolean);
+    const badgeAlreadyCurrent = Boolean(
+      showBadge &&
+      targetContainer &&
+      element.dataset?.fvfBadgeSig === badgeSig &&
+      existingBadges.length === badgeEntries.length &&
+      existingBadges.every((b) => b.isConnected && b.parentElement === targetContainer)
+    );
 
-    if (showBadge) {
-      const container = getOverlayContainer(element);
-      if (container) {
-        if (getComputedStyle(container).position === 'static') {
-          container.style.position = 'relative';
+    if (badgeAlreadyCurrent) {
+      setImageBadgeOpacity(element, badgeVisibleNow ? '1' : '0');
+    } else {
+      existingBadges.forEach((existingBadge) => existingBadge.remove());
+      if (element.dataset) {
+        delete element.dataset.badgeIds;
+        delete element.dataset.badgeId;
+        delete element.dataset.fvfBadgeSig;
+      }
+
+      if (showBadge && targetContainer) {
+        if (getComputedStyle(targetContainer).position === 'static') {
+          targetContainer.style.setProperty('position', 'relative', 'important');
         }
-
-        const badgeEntries = [];
-        matched.forEach(({ cfg, score, displayLabel }) => {
-          const catLabel = cfg?.name || displayLabel || badgeLabel || 'AI generated';
-          const catColor = cfg?.styles?.image?.borderColor || borderColor;
-          badgeEntries.push({
-            label: catLabel,
-            score,
-            color: catColor
-          });
-        });
 
         const badgeIds = [];
         badgeEntries.forEach((entry, index) => {
           const badge = createImageBadgeElement(entry, index, borderColor);
+          badge.style.setProperty('opacity', badgeVisibleNow ? '1' : '0', 'important');
 
           const bid = `ai-badge-${Math.random().toString(36).slice(2, 8)}`;
           badge.id = bid;
           badgeIds.push(bid);
-          container.appendChild(badge);
+          targetContainer.appendChild(badge);
 
           if (!badge.dataset.aiToggleAttached) {
             badge.dataset.aiToggleAttached = 'true';
           }
         });
 
-        if (badgeIds.length) {
+        if (badgeIds.length && element.dataset) {
           element.dataset.badgeIds = JSON.stringify(badgeIds);
           element.dataset.badgeId = badgeIds[0];
+          element.dataset.fvfBadgeSig = badgeSig;
         }
       }
     }
@@ -991,29 +1065,31 @@
 
   function createImageBadgeElement(entry, index, fallbackColor) {
     const badge = document.createElement('span');
-    badge.style.position = 'absolute';
-    badge.style.top = `${6 + (index * 28)}px`;
-    badge.style.right = '6px';
-    badge.style.padding = '4px 6px';
-    badge.style.color = '#fff';
-    badge.style.fontSize = '12px';
-    badge.style.fontWeight = '700';
-    badge.style.lineHeight = '1.25';
-    badge.style.borderRadius = '4px';
-    badge.style.zIndex = String(9999 - index);
-    badge.style.cursor = 'pointer';
-    badge.style.userSelect = 'none';
-    badge.style.opacity = '1';
-    badge.style.transition = 'opacity 0.2s ease';
-    badge.style.display = 'inline-block';
-    badge.style.whiteSpace = 'nowrap';
-    badge.style.boxSizing = 'border-box';
     badge.className = 'ai-badge';
+    badge.style.setProperty('position', 'absolute', 'important');
+    badge.style.setProperty('top', `${6 + (index * 28)}px`, 'important');
+    badge.style.setProperty('right', '6px', 'important');
+    badge.style.setProperty('padding', '4px 6px', 'important');
+    badge.style.setProperty('color', '#fff', 'important');
+    badge.style.setProperty('font-size', '12px', 'important');
+    badge.style.setProperty('font-weight', '700', 'important');
+    badge.style.setProperty('line-height', '1.25', 'important');
+    badge.style.setProperty('border-radius', '4px', 'important');
+    badge.style.setProperty('z-index', String(2147483640 - index), 'important');
+    badge.style.setProperty('cursor', 'pointer', 'important');
+    badge.style.setProperty('user-select', 'none', 'important');
+    badge.style.setProperty('opacity', '1', 'important');
+    badge.style.setProperty('visibility', 'visible', 'important');
+    badge.style.setProperty('transition', 'opacity 0.2s ease', 'important');
+    badge.style.setProperty('display', 'inline-block', 'important');
+    badge.style.setProperty('white-space', 'nowrap', 'important');
+    badge.style.setProperty('box-sizing', 'border-box', 'important');
+    badge.style.setProperty('pointer-events', 'auto', 'important');
     const pct = entry.score * 100;
     const pctText = (pct > 0 && pct < 1) ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
     badge.textContent = `${entry.label} ${pctText}`;
     const badgeRgb = hexToRgb(entry.color || fallbackColor) || { r: 255, g: 0, b: 100 };
-    badge.style.background = `rgba(${badgeRgb.r}, ${badgeRgb.g}, ${badgeRgb.b}, 0.9)`;
+    badge.style.setProperty('background', `rgba(${badgeRgb.r}, ${badgeRgb.g}, ${badgeRgb.b}, 0.9)`, 'important');
     return badge;
   }
 

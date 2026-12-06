@@ -2,11 +2,140 @@
 // DYNAMIC BASE CLASSIFIER SOURCE FETCHER
 // ============================================================================
 
+let latestBaseClassifierSource = '';
+
+const PY_KEYWORDS = new Set([
+  'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break',
+  'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally',
+  'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal',
+  'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'
+]);
+
+const PY_BUILTINS_AND_TYPES = new Set([
+  'ABC', 'Any', 'Callable', 'Dict', 'Exception', 'ImportError', 'List',
+  'Optional', 'Path', 'Set', 'Tuple', 'TypeError', 'Union', 'ValueError',
+  'bool', 'dict', 'enumerate', 'float', 'getattr', 'hasattr', 'int',
+  'isinstance', 'len', 'list', 'max', 'min', 'print', 'range', 'round',
+  'set', 'str', 'super', 'tuple', 'type', 'zip'
+]);
+
+function escapeHtmlForCode(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function highlightPythonCode(source) {
+  const normalized = String(source || '').replace(/\r\n?/g, '\n');
+  const lines = [[]];
+  const pushSpan = (cls, text) => {
+    const parts = text.split('\n');
+    for (let i = 0; i < parts.length; i += 1) {
+      if (i > 0) lines.push([]);
+      if (parts[i]) {
+        const escaped = escapeHtmlForCode(parts[i]);
+        lines[lines.length - 1].push(cls ? `<span class="${cls}">${escaped}</span>` : escaped);
+      }
+    }
+  };
+
+  // Single-pass Python tokenizer covering docstrings, strings, comments, decorators, numbers, identifiers, and operators.
+  const tokenRe = /(#[^\n]*)|((?:[furbFURB]{0,2})(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(@[A-Za-z_][A-Za-z0-9_.]*)|(\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)|(->|==|!=|<=|>=|:=|\*\*|\/\/|[()[\]{}.,:;=+\-*/%&|^~<>!@])|(\s+)/g;
+
+  let lastIdx = 0;
+  let expectDefName = null;
+  let match;
+  while ((match = tokenRe.exec(normalized)) !== null) {
+    if (match.index > lastIdx) {
+      pushSpan('', normalized.slice(lastIdx, match.index));
+    }
+    lastIdx = tokenRe.lastIndex;
+
+    const [, comment, strLit, decorator, numLit, ident, op, ws] = match;
+    if (ws) {
+      pushSpan('', ws);
+      continue;
+    }
+    if (comment) {
+      pushSpan('py-tok-com', comment);
+      expectDefName = null;
+    } else if (strLit) {
+      pushSpan('py-tok-str', strLit);
+      expectDefName = null;
+    } else if (decorator) {
+      pushSpan('py-tok-dec', decorator);
+      expectDefName = null;
+    } else if (numLit) {
+      pushSpan('py-tok-num', numLit);
+      expectDefName = null;
+    } else if (ident) {
+      if (expectDefName) {
+        pushSpan(expectDefName === 'class' ? 'py-tok-cls' : 'py-tok-fn', ident);
+        expectDefName = null;
+      } else if (ident === 'True' || ident === 'False' || ident === 'None') {
+        pushSpan('py-tok-num', ident);
+      } else if (PY_KEYWORDS.has(ident)) {
+        pushSpan('py-tok-kw', ident);
+        if (ident === 'def' || ident === 'class') {
+          expectDefName = ident;
+        }
+      } else if (ident === 'self' || ident === 'cls') {
+        pushSpan('py-tok-self', ident);
+      } else if (PY_BUILTINS_AND_TYPES.has(ident)) {
+        pushSpan('py-tok-type', ident);
+      } else {
+        // Peek ahead for call syntax `foo(...)`
+        const rest = normalized.slice(lastIdx);
+        if (/^\s*\(/.test(rest)) {
+          pushSpan('py-tok-fn', ident);
+        } else {
+          pushSpan('', ident);
+        }
+      }
+    } else if (op) {
+      pushSpan('py-tok-op', op);
+      if (op !== '.') expectDefName = null;
+    }
+  }
+  if (lastIdx < normalized.length) {
+    pushSpan('', normalized.slice(lastIdx));
+  }
+
+  return lines
+    .map((chunks, idx) => `<span class="py-code-line"><span class="py-ln">${idx + 1}</span><span class="py-lc">${chunks.join('') || ' '}</span></span>`)
+    .join('');
+}
+
+function renderBaseClassifierCode(codeEl, sourceText) {
+  if (!codeEl || !sourceText) return;
+  latestBaseClassifierSource = String(sourceText).replace(/\r\n?/g, '\n');
+  codeEl.innerHTML = highlightPythonCode(latestBaseClassifierSource);
+}
+
+function bindBaseClassifierCopyButton() {
+  const copyBtn = document.getElementById('copy-base-classifier-btn');
+  if (!copyBtn || copyBtn.dataset.bound === '1') return;
+  copyBtn.dataset.bound = '1';
+  const defaultLabel = copyBtn.textContent || 'Copy BaseClassifier Code';
+  copyBtn.addEventListener('click', async () => {
+    const codeEl = document.getElementById('base-classifier-code') || document.querySelector('.byo-classifier-card pre code');
+    const raw = latestBaseClassifierSource || (codeEl ? codeEl.textContent : '');
+    if (!raw) return;
+    try {
+      await navigator.clipboard.writeText(raw);
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = defaultLabel; }, 1500);
+    } catch (_) {}
+  });
+}
+
 async function loadBaseClassifierCode() {
   const codeEl = document.getElementById('base-classifier-code') || document.querySelector('.byo-classifier-card pre code');
   if (!codeEl) return;
+  bindBaseClassifierCopyButton();
+  renderBaseClassifierCode(codeEl, codeEl.textContent || '');
   const urls = [
-    'https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/dynamic-prioritisation/native/classifiers/base_classifier.py',
     'https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/base_classifier.py',
     'https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/main/native/classifiers/base_classifier.py',
     '../native/classifiers/base_classifier.py'
@@ -17,7 +146,7 @@ async function loadBaseClassifierCode() {
       if (resp && resp.ok) {
         const text = await resp.text();
         if (text && text.trim().length > 50) {
-          codeEl.textContent = text;
+          renderBaseClassifierCode(codeEl, text);
           return;
         }
       }

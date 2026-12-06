@@ -97,9 +97,17 @@ let provisionalAiElements = new WeakSet(); // Elements keeping prior AI effects 
 let itemResults = new Map();     // itemId -> { modality, ensembles: { ensembleId: { score, label, displayLabel } } }
 let pendingItemIds = new Set();  // Item IDs queued for classification (awaiting result)
 const safeFlashedItemIds = new Set(); // Safe-item IDs that already played the completion flash
-const replacementImageCache = new Map(); // "${libId}|${itemId}" -> JPEG dataUrl
+const replacementImageCache = new Map(); // "${libId}|${itemId}" -> JPEG dataUrl (LRU bounded)
+const MAX_TAB_REPLACEMENT_CACHE = 96;
 const replacementImageInFlight = new Set();
 const replacementPushTimers = new Map(); // "${libId}|${itemId}" -> fallback timeout id
+let replacementRequestGen = 0;
+let replacementRequestQueue = []; // Array<{ cacheKey, itemId, libId, aspectRatio, inViewport, onLoaded, gen }>
+const replacementQueuedMap = new Map(); // cacheKey -> queued entry
+let activeReplacementFetchCount = 0;
+const MAX_CONCURRENT_REPLACEMENT_FETCHES = 4;
+let replacementPumpScheduled = false;
+let reapplyEffectsGen = 0;
 let lastEnsembleSignature = null;
 let lastEnsembleStyleSignature = null;
 let ensembleByIdCache = null;
@@ -884,6 +892,128 @@ function resolveReplacementLibraryId(matched) {
   return '';
 }
 
+function getActiveReplacementLibraryIds() {
+  const libs = new Set();
+  const imgEnsembles = getEnsemblesByModality().image || [];
+  for (const ens of imgEnsembles) {
+    const imgStyles = ens?.styles?.image;
+    const mode = imgStyles?.replaceMode || 'off';
+    const libId = typeof imgStyles?.replaceLibraryId === 'string' ? imgStyles.replaceLibraryId.trim() : '';
+    if (mode !== 'off' && libId) {
+      libs.add(libId);
+    }
+  }
+  return libs;
+}
+
+function setCachedReplacementDataUrl(cacheKey, dataUrl) {
+  if (!cacheKey || !dataUrl) return;
+  if (replacementImageCache.has(cacheKey)) {
+    replacementImageCache.delete(cacheKey);
+  }
+  replacementImageCache.set(cacheKey, dataUrl);
+  while (replacementImageCache.size > MAX_TAB_REPLACEMENT_CACHE) {
+    const oldestKey = replacementImageCache.keys().next().value;
+    if (oldestKey) {
+      replacementImageCache.delete(oldestKey);
+    } else {
+      break;
+    }
+  }
+}
+
+function pruneReplacementCacheForActiveLibraries() {
+  const activeLibs = getActiveReplacementLibraryIds();
+  for (const key of Array.from(replacementImageCache.keys())) {
+    const sepIdx = key.indexOf('|');
+    const libId = sepIdx >= 0 ? key.slice(0, sepIdx) : '';
+    if (!activeLibs.has(libId)) {
+      replacementImageCache.delete(key);
+    }
+  }
+}
+
+function cancelPendingReplacementRequests() {
+  replacementRequestGen += 1;
+  replacementRequestQueue = [];
+  replacementQueuedMap.clear();
+  replacementImageInFlight.clear();
+  for (const timer of replacementPushTimers.values()) {
+    clearTimeout(timer);
+  }
+  replacementPushTimers.clear();
+}
+
+function scheduleReplacementPump() {
+  if (replacementPumpScheduled || replacementRequestQueue.length === 0) return;
+  replacementPumpScheduled = true;
+  setTimeout(() => {
+    replacementPumpScheduled = false;
+    pumpReplacementRequestQueue();
+  }, 0);
+}
+
+function pumpReplacementRequestQueue() {
+  while (activeReplacementFetchCount < MAX_CONCURRENT_REPLACEMENT_FETCHES && replacementRequestQueue.length > 0) {
+    // Prefer viewport items over offscreen items so visible images swap first.
+    let pickIdx = replacementRequestQueue.findIndex((req) => req.inViewport);
+    if (pickIdx < 0) pickIdx = 0;
+    const req = replacementRequestQueue.splice(pickIdx, 1)[0];
+    if (!req) continue;
+    replacementQueuedMap.delete(req.cacheKey);
+
+    if (req.gen !== replacementRequestGen || !settings.enabled) {
+      continue;
+    }
+    if (replacementImageCache.has(req.cacheKey)) {
+      if (typeof req.onLoaded === 'function') {
+        req.onLoaded(replacementImageCache.get(req.cacheKey));
+      }
+      continue;
+    }
+    if (replacementImageInFlight.has(req.cacheKey)) {
+      continue;
+    }
+
+    replacementImageInFlight.add(req.cacheKey);
+    activeReplacementFetchCount += 1;
+    const reqGen = req.gen;
+    const reqPageId = currentPageId;
+
+    ext.runtime.sendMessage({
+      type: 'GET_REPLACEMENT_IMAGE',
+      libraryId: req.libId,
+      aspectRatio: req.aspectRatio,
+      seed: req.itemId,
+      pageSessionId: reqPageId
+    }).then((res) => {
+      replacementImageInFlight.delete(req.cacheKey);
+      if (res && res.ok && res.dataUrl && reqGen === replacementRequestGen && reqPageId === currentPageId) {
+        setCachedReplacementDataUrl(req.cacheKey, res.dataUrl);
+        if (typeof req.onLoaded === 'function') req.onLoaded(res.dataUrl);
+      }
+    }).catch(() => {
+      replacementImageInFlight.delete(req.cacheKey);
+    }).finally(() => {
+      activeReplacementFetchCount = Math.max(0, activeReplacementFetchCount - 1);
+      scheduleReplacementPump();
+    });
+  }
+}
+
+function boostReplacementQueueItem(itemId) {
+  if (!itemId || !replacementRequestQueue.length) return;
+  let changed = false;
+  for (let i = 0; i < replacementRequestQueue.length; i++) {
+    const req = replacementRequestQueue[i];
+    if (req && req.itemId === itemId && !req.inViewport) {
+      req.inViewport = true;
+      changed = true;
+    }
+  }
+  if (changed) scheduleReplacementPump();
+}
+
 function clearReplacementPushTimer(cacheKey) {
   const timer = replacementPushTimers.get(cacheKey);
   if (timer) {
@@ -896,9 +1026,11 @@ function markReplacementPushIncoming(itemId, libId) {
   if (!itemId || !libId) return;
   const cacheKey = `${libId}|${itemId}`;
   if (replacementImageCache.has(cacheKey) || replacementImageInFlight.has(cacheKey)) return;
+  const expectedGen = replacementRequestGen;
   replacementImageInFlight.add(cacheKey);
   const timer = setTimeout(() => {
     replacementPushTimers.delete(cacheKey);
+    if (expectedGen !== replacementRequestGen) return;
     if (!replacementImageCache.has(cacheKey) && replacementImageInFlight.has(cacheKey)) {
       replacementImageInFlight.delete(cacheKey);
       applyStylesForItem(itemId);
@@ -948,13 +1080,25 @@ function requestReplacementImageAsync(itemId, libId, elements, onLoaded) {
   if (!itemId || !libId) return '';
   const cacheKey = `${libId}|${itemId}`;
   if (replacementImageCache.has(cacheKey)) {
-    return replacementImageCache.get(cacheKey) || '';
+    const hit = replacementImageCache.get(cacheKey) || '';
+    if (hit) setCachedReplacementDataUrl(cacheKey, hit);
+    return hit;
   }
   if (replacementImageInFlight.has(cacheKey)) return '';
-  replacementImageInFlight.add(cacheKey);
+
+  const connectedEls = Array.isArray(elements) ? elements.filter((el) => el && el.isConnected) : [];
+  if (!connectedEls.length) return '';
+  const inViewport = connectedEls.some((el) => isElementInViewport(el));
+
+  const existingQueued = replacementQueuedMap.get(cacheKey);
+  if (existingQueued) {
+    if (inViewport) existingQueued.inViewport = true;
+    existingQueued.onLoaded = onLoaded;
+    return '';
+  }
 
   let aspectRatio = 1.0;
-  const refEl = Array.isArray(elements) ? elements.find((el) => el && el.isConnected) : null;
+  const refEl = connectedEls[0];
   if (refEl) {
     const rect = refEl.getBoundingClientRect ? refEl.getBoundingClientRect() : null;
     const w = (rect && rect.width > 0 ? rect.width : 0) || refEl.naturalWidth || 0;
@@ -962,21 +1106,20 @@ function requestReplacementImageAsync(itemId, libId, elements, onLoaded) {
     if (w > 0 && h > 0) aspectRatio = w / h;
   }
 
-  ext.runtime.sendMessage({
-    type: 'GET_REPLACEMENT_IMAGE',
-    libraryId: libId,
+  const req = {
+    cacheKey,
+    itemId,
+    libId,
     aspectRatio,
-    seed: itemId,
-    pageSessionId: currentPageId
-  }).then((res) => {
-    replacementImageInFlight.delete(cacheKey);
-    if (res && res.ok && res.dataUrl) {
-      replacementImageCache.set(cacheKey, res.dataUrl);
-      if (typeof onLoaded === 'function') onLoaded(res.dataUrl);
-    }
-  }).catch(() => {
-    replacementImageInFlight.delete(cacheKey);
-  });
+    inViewport,
+    onLoaded,
+    gen: replacementRequestGen
+  };
+  replacementQueuedMap.set(cacheKey, req);
+  replacementRequestQueue.push(req);
+  if (activeReplacementFetchCount < MAX_CONCURRENT_REPLACEMENT_FETCHES) {
+    scheduleReplacementPump();
+  }
   return '';
 }
 
@@ -1645,8 +1788,12 @@ function initIntersectionObserver() {
         // Case 1: Image was already queued offscreen (P2) and just scrolled into view -> boost to P1!
         if (processedImages.has(el)) {
           const trackedId = elementToItemId.get(el) || el.src;
-          if (!reassertReplacementIfOverwritten(el) && trackedId && !itemResults.has(trackedId)) {
-            boostItemIds.push(trackedId);
+          if (!reassertReplacementIfOverwritten(el) && trackedId) {
+            if (!itemResults.has(trackedId)) {
+              boostItemIds.push(trackedId);
+            } else {
+              boostReplacementQueueItem(trackedId);
+            }
           }
           unobserveImage(el);
           return;
@@ -2526,7 +2673,7 @@ function queueClassifierTimings(results) {
   }, 15000);
 }
 
-function applyStylesForItem(itemId) {
+function applyStylesForItem(itemId, options = {}) {
   if (isBellowsCollectorActive()) return;
   const entry = itemResults.get(itemId);
   if (!entry) return;
@@ -2545,7 +2692,7 @@ function applyStylesForItem(itemId) {
         }
         if (indexedSet.size === 0) imageBySrcIndex.delete(itemId);
       }
-      if (!liveImgs.length) {
+      if (!liveImgs.length && !options.skipDomFallback) {
         liveImgs = Array.from(document.querySelectorAll('img')).filter((img) => {
           if (typeof img.closest === 'function' && img.closest('#fvf-community-report-backdrop')) return false;
           const cSrc = img.currentSrc || '';
@@ -3614,9 +3761,12 @@ if (ext && ext.runtime && ext.runtime.onMessage) {
         const cacheKey = `${libId}|${itemId}`;
         clearReplacementPushTimer(cacheKey);
         replacementImageInFlight.delete(cacheKey);
-        if (payload.ok && payload.dataUrl && !replacementImageCache.has(cacheKey)) {
-          replacementImageCache.set(cacheKey, payload.dataUrl);
-          applyStylesForItem(itemId);
+        replacementQueuedMap.delete(cacheKey);
+        if (payload.ok && payload.dataUrl && getActiveReplacementLibraryIds().has(libId)) {
+          if (!replacementImageCache.has(cacheKey)) {
+            setCachedReplacementDataUrl(cacheKey, payload.dataUrl);
+            applyStylesForItem(itemId);
+          }
         }
       }
       return false;
@@ -4249,9 +4399,45 @@ if (ext && ext.runtime && ext.runtime.sendMessage) {
 // ---------------------------------------------------------------------------
 
 function reapplyVisualEffects() {
+  const gen = ++reapplyEffectsGen;
+  const viewportIds = [];
+  const deferredIds = [];
+
   itemResults.forEach((_value, itemId) => {
-    applyStylesForItem(itemId);
+    const els = getElementsForItem(itemId);
+    const hasConnectedEl = els.some((el) => el && el.isConnected);
+    const indexed = !hasConnectedEl ? imageBySrcIndex.get(itemId) : null;
+    if (!hasConnectedEl && (!indexed || indexed.size === 0)) {
+      return;
+    }
+    if (els.some((el) => el && el.isConnected && isElementInViewport(el))) {
+      viewportIds.push(itemId);
+    } else {
+      deferredIds.push(itemId);
+    }
   });
+
+  // Apply visible viewport items immediately so toggling or switching libraries feels instant.
+  for (let i = 0; i < viewportIds.length; i++) {
+    applyStylesForItem(viewportIds[i], { skipDomFallback: true });
+  }
+
+  if (!deferredIds.length) return;
+
+  const CHUNK_SIZE = 24;
+  let cursor = 0;
+  const runChunk = () => {
+    if (gen !== reapplyEffectsGen || isBellowsCollectorActive()) return;
+    const end = Math.min(deferredIds.length, cursor + CHUNK_SIZE);
+    while (cursor < end) {
+      applyStylesForItem(deferredIds[cursor], { skipDomFallback: true });
+      cursor += 1;
+    }
+    if (cursor < deferredIds.length) {
+      setTimeout(runChunk, 0);
+    }
+  };
+  setTimeout(runChunk, 0);
 }
 
 let settingsUpdateGeneration = 0;
@@ -4270,8 +4456,10 @@ function recalculateEnsembleScoresForAllItems() {
 
 async function applyLatestVisualSettings({ recalculateScores = false } = {}) {
   const generation = ++settingsUpdateGeneration;
+  cancelPendingReplacementRequests();
   await loadSettings();
   if (generation !== settingsUpdateGeneration) return;
+  pruneReplacementCacheForActiveLibraries();
 
   if (recalculateScores) {
     recalculateEnsembleScoresForAllItems();
@@ -4341,12 +4529,8 @@ function resetState() {
   itemResults.clear();
   pendingItemIds.clear();
   safeFlashedItemIds.clear();
+  cancelPendingReplacementRequests();
   replacementImageCache.clear();
-  replacementImageInFlight.clear();
-  for (const timer of replacementPushTimers.values()) {
-    clearTimeout(timer);
-  }
-  replacementPushTimers.clear();
   aiDetectedImageCount = 0;
   currentHoverEl = null;
   lastContextMenuState = null;

@@ -904,18 +904,89 @@ body {
   justify-content: space-between;
 }
 
-.code-block-ember {
+.byo-ide-shell {
+  position: relative;
   margin-top: 16px;
-  padding: 18px;
   border-radius: var(--radius-md);
-  background: rgba(5, 2, 1, 0.88);
-  border: 1px solid rgba(255, 130, 60, 0.25);
+  background: radial-gradient(circle at top left, rgba(255, 92, 32, 0.09), transparent 48%), rgba(9, 4, 2, 0.94);
+  border: 1px solid rgba(255, 130, 60, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 190, 130, 0.08), 0 12px 32px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.byo-ide-copy-btn {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  min-width: 230px;
+  padding: 14px 32px;
+  font-size: 0.95rem;
+}
+
+.byo-ide-copy-btn:hover:not(:disabled) {
+  transform: translateX(-50%) translateY(-2px) scale(1.02);
+}
+
+.code-block-ember {
+  margin: 0;
+  padding: 18px 18px 88px 10px;
+  background: transparent;
+  border: none;
   font-family: 'JetBrains Mono', Consolas, monospace;
-  font-size: 0.82rem;
-  color: #ffd9bf;
+  font-size: 0.81rem;
+  color: #fff0e4;
   overflow-x: auto;
+  height: 85vh;
+  max-height: 85vh;
+  overflow-y: auto;
+  box-sizing: border-box;
   line-height: 1.6;
 }
+
+.code-block-ember code {
+  display: block;
+  font-family: inherit;
+}
+
+.py-code-line {
+  display: flex;
+  align-items: baseline;
+  min-height: 1.6em;
+  padding-right: 12px;
+  border-radius: 4px;
+}
+
+.py-code-line:hover {
+  background: rgba(255, 122, 50, 0.07);
+}
+
+.py-ln {
+  flex: 0 0 3.2em;
+  padding-right: 14px;
+  text-align: right;
+  color: #6b5347;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.py-lc {
+  flex: 1 1 auto;
+  white-space: pre;
+}
+
+/* Chemical Flame Emission Syntax Theme */
+.py-tok-kw   { color: #ff5470; font-weight: 600; } /* Lithium crimson flame */
+.py-tok-fn   { color: #ffd166; }                   /* Sodium gold-yellow flame */
+.py-tok-cls  { color: #ffe08a; font-weight: 600; } /* Bright sodium/titanium spark */
+.py-tok-str  { color: #3ef0a0; }                   /* Copper sulfate / boron emerald flame */
+.py-tok-type { color: #4fd4ff; }                   /* Copper(I) chloride electric blue-cyan flame */
+.py-tok-dec  { color: #d59bff; }                   /* Potassium / cesium violet flame */
+.py-tok-num  { color: #ff9248; }                   /* Calcium ember orange flame */
+.py-tok-self { color: #ffb37a; font-style: italic; }
+.py-tok-com  { color: #8c7266; font-style: italic; } /* Wood ash & smoke */
+.py-tok-op   { color: #d69f85; }
 
 /* ============================================================================
    SCREEN 3: GUIDE STYLES

@@ -1110,6 +1110,10 @@ def _load_library_entries(lib_id: str) -> Tuple[bool, List[Dict[str, Any]]]:
     return False, []
 
 
+MAX_RAW_REPLACEMENT_BYTES = 450 * 1024
+MAX_REPLACEMENT_DIM = 1280
+
+
 def _encode_replacement_entry(
     chosen: Dict[str, Any],
     allow_raw_jpeg: bool = False,
@@ -1120,28 +1124,37 @@ def _encode_replacement_entry(
         return None
     img_key = _entry_key(chosen, is_builtin=is_builtin)
 
-    # Return raw JPEG bytes untouched; host_ipc.send_message automatically chunks payloads >= 650 KB.
+    # Return compact raw JPEG bytes untouched; downscale oversized local/custom files so IPC stays fast.
     if fpath.suffix.lower() in (".jpg", ".jpeg"):
-        raw = fpath.read_bytes()
-        if raw:
-            b64 = base64.b64encode(raw).decode("ascii")
-            w = int(chosen.get("width") or 0)
-            h = int(chosen.get("height") or 0)
-            asp = float(chosen.get("aspect") or (float(w) / float(h) if w > 0 and h > 0 else 1.0))
-            return {
-                "imageKey": img_key,
-                "dataUrl": f"data:image/jpeg;base64,{b64}",
-                "width": w,
-                "height": h,
-                "aspect": round(asp, 4),
-            }
+        try:
+            fsize = fpath.stat().st_size
+        except OSError:
+            fsize = 0
+        w = int(chosen.get("width") or 0)
+        h = int(chosen.get("height") or 0)
+        if 0 < fsize <= MAX_RAW_REPLACEMENT_BYTES and 0 < w <= MAX_REPLACEMENT_DIM and 0 < h <= MAX_REPLACEMENT_DIM:
+            raw = fpath.read_bytes()
+            if raw:
+                b64 = base64.b64encode(raw).decode("ascii")
+                asp = float(chosen.get("aspect") or (float(w) / float(h)))
+                return {
+                    "imageKey": img_key,
+                    "dataUrl": f"data:image/jpeg;base64,{b64}",
+                    "width": w,
+                    "height": h,
+                    "aspect": round(asp, 4),
+                }
 
     from PIL import Image
 
     with Image.open(fpath) as im:
         im = im.convert("RGB")
+        if max(im.size) > MAX_REPLACEMENT_DIM:
+            resampling = getattr(Image, "Resampling", Image).LANCZOS
+            im.thumbnail((MAX_REPLACEMENT_DIM, MAX_REPLACEMENT_DIM), resampling)
         buf = BytesIO()
-        im.save(buf, format="JPEG", quality=JPEG_QUALITY)
+        quality = JPEG_QUALITY if is_builtin and fpath.stat().st_size <= MAX_RAW_REPLACEMENT_BYTES else min(JPEG_QUALITY, 85)
+        im.save(buf, format="JPEG", quality=quality)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         w, h = int(im.size[0]), int(im.size[1])
         return {

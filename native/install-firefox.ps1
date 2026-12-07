@@ -55,7 +55,8 @@ function Install-PortablePython311 {
     if ($validManaged) { return $validManaged }
   }
 
-  Write-Host "`nNo compatible Python 3.10+ found. Auto-downloading standalone Python 3.11 ($uvTarget)..." -ForegroundColor Cyan
+  $pyVer = if ($isArm64) { '3.12' } else { '3.11' }
+  Write-Host "`nNo compatible Python 3.10+ found. Auto-downloading standalone Python $pyVer ($uvTarget)..." -ForegroundColor Cyan
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
   $uvExe = Get-ChildItem -Path $uvDir -Filter 'uv.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
@@ -79,7 +80,8 @@ function Install-PortablePython311 {
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
-    & $uvExe python install 3.11 --install-dir $pyInstallDir --no-progress
+    $pyVerInstall = if ($isArm64) { '3.12' } else { '3.11' }
+    & $uvExe python install $pyVerInstall --install-dir $pyInstallDir --no-progress
     $uvExit = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $prevEap
@@ -124,7 +126,8 @@ function Resolve-PythonPath {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-      foreach ($verFlag in @('-3.11', '-3.12', '-3.10', '-3')) {
+      $verFlags = if ($isArm64) { @('-3.12', '-3.13', '-3.11', '-3.10', '-3') } else { @('-3.11', '-3.12', '-3.10', '-3') }
+      foreach ($verFlag in $verFlags) {
         $resolved = & $pyLauncher $verFlag -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1
         if ($LASTEXITCODE -eq 0 -and $resolved) {
           $valid = Test-PythonExecutable -Candidate $resolved.Trim() -RequireArm64:$isArm64
@@ -249,12 +252,16 @@ function Discover-InstalledChromiumExtensionIds {
 }
 
 function Ensure-Venv {
-  param([string]$BasePython, [string]$VenvPath)
+  param(
+    [string]$BasePython,
+    [string]$VenvPath,
+    [bool]$RequireArm64 = $false
+  )
   $venvPython = Join-Path $VenvPath 'Scripts\python.exe'
   $recreate = $false
   if (!(Test-Path $venvPython)) {
     $recreate = $true
-  } elseif (-not (Test-PythonExecutable -Candidate $venvPython)) {
+  } elseif (-not (Test-PythonExecutable -Candidate $venvPython -RequireArm64:$RequireArm64)) {
     $recreate = $true
   }
 
@@ -349,8 +356,9 @@ if (!(Test-Path $runHostPath)) { throw "Host runner not found: $runHostPath" }
 if (!(Test-Path $requirementsPath)) { throw "Requirements file not found: $requirementsPath" }
 
 [void](Ensure-VcRedist)
+$isHostArm64 = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64')
 $pythonExe = Resolve-PythonPath -ExplicitPath $PythonPath -RepoRoot $repoRoot
-$venvPython = Ensure-Venv -BasePython $pythonExe -VenvPath $venvRoot
+$venvPython = Ensure-Venv -BasePython $pythonExe -VenvPath $venvRoot -RequireArm64:$isHostArm64
 $resolvedExtensionId = Resolve-ExtensionId -ManifestPath $extensionManifestPath -ExplicitId $ExtensionId -NativeManifestPath $manifestPath
 if (-not $resolvedExtensionId) {
   $resolvedExtensionId = 'template@example.com'
@@ -414,6 +422,35 @@ try {
     } else {
       Write-Host "ONNX Runtime CUDAExecutionProvider already active." -ForegroundColor Green
     }
+  } elseif ($isHostArm64) {
+    $npuTitle = if ($npus -and $npus.Count -gt 0) { ($npus -join ', ') } else { "Qualcomm Hexagon NPU (45 TOPS Neural Processing Engine)" }
+    $gpuTitle = if ($gpus) { ($gpus -join ', ') } else { "Qualcomm Adreno GPU" }
+    Write-Host "`n============================================================" -ForegroundColor Green
+    Write-Host "  [HARDWARE DETECTED] Qualcomm Snapdragon Windows ARM64" -ForegroundColor Green
+    Write-Host "============================================================" -ForegroundColor Green
+    if ($cpu) { Write-Host "  CPU: $cpu" -ForegroundColor Cyan }
+    Write-Host "  GPU: $gpuTitle" -ForegroundColor Cyan
+    Write-Host "  NPU: $npuTitle" -ForegroundColor Green
+    Write-Host "`nInstalling Native ARM64 + Qualcomm Hexagon NPU (onnxruntime-qnn) dependencies..." -ForegroundColor Cyan
+    $arm64Pkgs = @(
+      'onnxruntime-qnn',
+      'numpy',
+      'scipy',
+      'pillow',
+      'transformers',
+      'safetensors',
+      'scikit-learn',
+      'joblib',
+      'tqdm',
+      'certifi',
+      'onnx'
+    )
+    & $venvPython -m pip install --default-timeout=1000 @arm64Pkgs
+    if ($LASTEXITCODE -ne 0) {
+      Write-Host "Warning: ARM64 pip install exited with code $LASTEXITCODE." -ForegroundColor Yellow
+    } else {
+      Write-Host "Native ARM64 + Hexagon NPU dependencies configured." -ForegroundColor Green
+    }
   } elseif ($hasSnapdragon) {
     $npuTitle = if ($npus -and $npus.Count -gt 0) { ($npus -join ', ') } else { "Qualcomm Hexagon NPU (45 TOPS Neural Processing Engine)" }
     $gpuTitle = if ($gpus) { ($gpus -join ', ') } else { "Qualcomm Adreno GPU" }
@@ -438,6 +475,7 @@ try {
 }
 
 # Filter out hardware-specific wheels already handled above so CPU packages from PyPI cannot overwrite CUDA/DirectML builds
+if (-not $isHostArm64) {
 Write-Host "Installing remaining dependencies from: $requirementsPath"
 $effectiveReqPath = $requirementsPath
 $tempReqPath = Join-Path $env:TEMP ("fvf_reqs_" + $PID + ".txt")
@@ -464,6 +502,7 @@ try {
   if ($tempReqPath -and (Test-Path $tempReqPath)) {
     Remove-Item -Force $tempReqPath -ErrorAction SilentlyContinue
   }
+}
 }
 
 # Write a parenthesis-safe launcher shim in %LOCALAPPDATA%\FireVsFire\run_host.bat

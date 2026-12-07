@@ -47,8 +47,12 @@ class ModelRegistry:
             'pyyaml': 'yaml',
         }
 
+        arm64_skip = {"torch", "torchvision", "torchaudio", "timm", "torch-directml", "lightgbm"}
+        is_arm64 = BaseClassifier.is_native_windows_arm64()
         for pkg in required:
             base_name = pkg.split('>=')[0].split('<=')[0].split('==')[0].split('>')[0].split('<')[0].strip()
+            if is_arm64 and base_name.lower() in arm64_skip:
+                continue
             module_name = overrides.get(base_name.lower(), base_name)
             try:
                 if importlib.util.find_spec(module_name) is None:

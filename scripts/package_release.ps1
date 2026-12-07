@@ -159,6 +159,8 @@ Get-ChildItem -Path $nativeSrc -Recurse | Where-Object {
     $_.FullName -notmatch '\\bellows_cache(\\|$)' -and
     $_.FullName -notmatch '\\bellows_jobs(\\|$)' -and
     $_.FullName -notmatch '\\image_libraries(\\|$)' -and
+    $_.FullName -notmatch '\\\.qnn_cache(\\|$)' -and
+    $_.FullName -notmatch '\\\.venv' -and
     $_.FullName -notmatch '\\classifiers\\bellows_' -and
     $_.Name -ne 'quantize_onnx.py' -and
     $_.Name -notmatch '^\.' -and

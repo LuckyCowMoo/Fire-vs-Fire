@@ -432,3 +432,28 @@ def check_bellows_ethics(
     if progress_cb:
         progress_cb({"phase": "done", "message": "Ethical check complete (model unloaded from RAM).", "percent": 100})
     return res
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    import sys
+
+    parser = argparse.ArgumentParser(description="FvF Bellows Local Ethical Gatekeeper CLI")
+    parser.add_argument("--cli-json", action="store_true")
+    parser.add_argument("--modality", default="image")
+    parser.add_argument("--prompt", default="")
+    parser.add_argument("--cache-dir", required=True)
+    args = parser.parse_args()
+
+    def _emit_prog(ev: Dict[str, Any]) -> None:
+        if args.cli_json:
+            print(json.dumps({"event": "progress", "payload": ev}), file=sys.stderr, flush=True)
+
+    output = check_bellows_ethics(
+        args.modality,
+        args.prompt,
+        Path(args.cache_dir),
+        progress_cb=_emit_prog,
+    )
+    print(json.dumps({"event": "result", "payload": output}), flush=True)

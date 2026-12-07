@@ -149,6 +149,14 @@
           "required": true
         },
         {
+          "type": "weights_onnx_qnn_qdq",
+          "relative_path": "native/classifiers/fvf_heimdall_04_b_qnn_qdq.onnx",
+          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_b_qnn_qdq.onnx",
+          "fallback_url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_b_qnn_qdq.onnx",
+          "required": false,
+          "arm64_npu": true
+        },
+        {
           "type": "weights_onnx_int8",
           "relative_path": "native/classifiers/fvf_heimdall_04_b_int8.onnx",
           "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_heimdall_04_b_int8.onnx",
@@ -381,8 +389,8 @@
     }
   ],
   "extension_version": "0.1.8",
-  "host_version": "2.4.1",
-  "release_notes": "FvF v2.4.1: Smooth scrolling on Snapdragon and integrated-GPU laptops (INT8 ONNX kept off DirectML, capped inference threads, Below Normal host priority), configurable classifier arguments in Settings, FvF Heimdall 4.1 Investigation mode (full (slow) / 1/3 (fast)) with dynamic-crop ONNX, and an Open native/classifiers folder button.",
+  "host_version": "2.5.0",
+  "release_notes": "FvF v2.5.0: Native Windows ARM64 + Qualcomm Hexagon NPU support (101.3 MB A16W8 static-QDQ model with one-time NPU optimization during install, pure-NumPy 24-ch forensics, isolated Bellows x64 training engine with NPU-ready exports); non-ARM platforms unchanged.",
   "host_files": [
     "Install-FireVsFire-NativeHost.command",
     "Uninstall-FireVsFire-NativeHost.command",
@@ -400,6 +408,7 @@
     "native/bellows_host_handlers.py",
     "native/classifiers/base_classifier.py",
     "native/classifiers/_heimdall_arch.py",
+    "native/classifiers/_heimdall_arm64_np.py",
     "native/classifiers/_heimdall_base.py",
     "native/classifiers/Resnet50_spider.py",
     "native/classifiers/mimir_extractor.py"

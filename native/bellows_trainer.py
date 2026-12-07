@@ -403,13 +403,15 @@ class {class_name}(BaseClassifier):
             try:
                 import onnxruntime as ort
 
-                avail = ort.get_available_providers()
-                preferred = [ep for ep in BaseClassifier.get_preferred_onnx_providers() if ep in avail] or ["CPUExecutionProvider"]
-                opts = BaseClassifier.get_onnx_provider_options(preferred)
+                BaseClassifier.ensure_cuda_dll_paths()
+                chosen = BaseClassifier.select_onnx_providers(onnx_path, ort, allow_cpu_fallback=True)
+                opts = BaseClassifier.get_onnx_provider_options(chosen)
+                sess_opts = ort.SessionOptions()
+                BaseClassifier.configure_onnx_session_options(sess_opts, ort)
                 try:
-                    self._ort_session = ort.InferenceSession(str(onnx_path), providers=preferred, provider_options=opts)
+                    self._ort_session = BaseClassifier.create_onnx_session_with_qnn_cache(onnx_path, sess_opts, chosen, opts)
                 except Exception:
-                    self._ort_session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+                    self._ort_session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=["CPUExecutionProvider"])
                 active_ep = self._ort_session.get_providers()[0]
                 self._device_info = {{
                     "device": active_ep,
@@ -467,8 +469,16 @@ class {class_name}(BaseClassifier):
         if batch_tensor is None:
             return []
         if self._ort_session is not None:
-            inp_name = self._ort_session.get_inputs()[0].name
-            logits = np.asarray(self._ort_session.run(None, {{inp_name: batch_tensor}})[0]).reshape(-1)
+            inp_meta = self._ort_session.get_inputs()[0]
+            inp_name = inp_meta.name
+            is_static_b1 = bool(batch_tensor.shape[0] > 1 and len(getattr(inp_meta, "shape", ())) >= 1 and inp_meta.shape[0] == 1)
+            if is_static_b1:
+                logits = np.concatenate(
+                    [np.asarray(self._ort_session.run(None, {{inp_name: batch_tensor[i : i + 1]}})[0]) for i in range(batch_tensor.shape[0])],
+                    axis=0,
+                ).reshape(-1)
+            else:
+                logits = np.asarray(self._ort_session.run(None, {{inp_name: batch_tensor}})[0]).reshape(-1)
         elif self._torch_model is not None and self._torch is not None:
             with self._torch.no_grad():
                 t = self._torch.from_numpy(batch_tensor).to(self.device)
@@ -567,13 +577,15 @@ class {class_name}(BaseClassifier):
             try:
                 import onnxruntime as ort
 
-                avail = ort.get_available_providers()
-                preferred = [ep for ep in BaseClassifier.get_preferred_onnx_providers() if ep in avail] or ["CPUExecutionProvider"]
-                opts = BaseClassifier.get_onnx_provider_options(preferred)
+                BaseClassifier.ensure_cuda_dll_paths()
+                chosen = BaseClassifier.select_onnx_providers(onnx_path, ort, allow_cpu_fallback=True)
+                opts = BaseClassifier.get_onnx_provider_options(chosen)
+                sess_opts = ort.SessionOptions()
+                BaseClassifier.configure_onnx_session_options(sess_opts, ort)
                 try:
-                    self._ort_session = ort.InferenceSession(str(onnx_path), providers=preferred, provider_options=opts)
+                    self._ort_session = BaseClassifier.create_onnx_session_with_qnn_cache(onnx_path, sess_opts, chosen, opts)
                 except Exception:
-                    self._ort_session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+                    self._ort_session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=["CPUExecutionProvider"])
                 active_ep = self._ort_session.get_providers()[0]
                 self._device_info = {{
                     "device": active_ep,
@@ -666,8 +678,9 @@ def _export_and_finalize(
     slug = cfg["slug"]
     classifier_id = f"bellows_{slug}"
     class_name = "Bellows" + "".join(w.capitalize() for w in slug.split("_")) + "Classifier"
+    host_native_arm64 = bool(cfg.get("host_native_arm64", False))
     onnx_fp32 = job_dir / f"{classifier_id}_fp32.onnx"
-    onnx_final_name = f"{classifier_id}_int8.onnx"
+    onnx_final_name = f"{classifier_id}_qnn_fp16.onnx" if (host_native_arm64 and cfg["modality"] == "image") else f"{classifier_id}_int8.onnx"
     pt_final_name = f"{classifier_id}_best.pt"
     meta_name = f"{classifier_id}_meta.json"
     onnx_final = CLASSIFIERS_DIR / onnx_final_name
@@ -717,32 +730,48 @@ def _export_and_finalize(
 
         if cfg["modality"] == "image":
             sz = int(extra_meta["img_size"])
-            dummy = torch.randn((2, 3, sz, sz), dtype=torch.float32)
-            with torch.no_grad():
-                pt_logits = cpu_model(dummy).numpy().reshape(-1)
-            torch.onnx.export(
-                cpu_model,
-                dummy,
-                str(onnx_fp32),
-                input_names=["image"],
-                output_names=["logits"],
-                dynamic_axes={"image": {0: "batch_size"}, "logits": {0: "batch_size"}},
-                opset_version=17,
-                do_constant_folding=True,
-                dynamo=False,
-            )
-            try:
-                from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
-
-                q = MatMulNBitsQuantizer(model=onnx.load(str(onnx_fp32)), bits=8, block_size=64, is_symmetric=True)
-                q.process()
-                q.model.save_model_to_file(str(onnx_final))
-                sess = ort.InferenceSession(str(onnx_final), providers=["CPUExecutionProvider"])
-                ort_out = np.asarray(sess.run(None, {"image": dummy.numpy()})[0]).reshape(-1)
-                if float(np.mean(np.abs(pt_logits - ort_out))) > 0.25:
-                    raise RuntimeError("Quantization drift exceeded 0.25")
-            except Exception:
+            if host_native_arm64:
+                # Static batch=1 FP32 graph executes natively in FP16 on Qualcomm Hexagon NPU via QNNExecutionProvider
+                dummy = torch.randn((1, 3, sz, sz), dtype=torch.float32)
+                torch.onnx.export(
+                    cpu_model,
+                    dummy,
+                    str(onnx_fp32),
+                    input_names=["image"],
+                    output_names=["logits"],
+                    dynamic_axes=None,
+                    opset_version=17,
+                    do_constant_folding=True,
+                    dynamo=False,
+                )
                 shutil.copyfile(onnx_fp32, onnx_final)
+            else:
+                dummy = torch.randn((2, 3, sz, sz), dtype=torch.float32)
+                with torch.no_grad():
+                    pt_logits = cpu_model(dummy).numpy().reshape(-1)
+                torch.onnx.export(
+                    cpu_model,
+                    dummy,
+                    str(onnx_fp32),
+                    input_names=["image"],
+                    output_names=["logits"],
+                    dynamic_axes={"image": {0: "batch_size"}, "logits": {0: "batch_size"}},
+                    opset_version=17,
+                    do_constant_folding=True,
+                    dynamo=False,
+                )
+                try:
+                    from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
+
+                    q = MatMulNBitsQuantizer(model=onnx.load(str(onnx_fp32)), bits=8, block_size=64, is_symmetric=True)
+                    q.process()
+                    q.model.save_model_to_file(str(onnx_final))
+                    sess = ort.InferenceSession(str(onnx_final), providers=["CPUExecutionProvider"])
+                    ort_out = np.asarray(sess.run(None, {"image": dummy.numpy()})[0]).reshape(-1)
+                    if float(np.mean(np.abs(pt_logits - ort_out))) > 0.25:
+                        raise RuntimeError("Quantization drift exceeded 0.25")
+                except Exception:
+                    shutil.copyfile(onnx_fp32, onnx_final)
         else:
             max_len = int(extra_meta["max_length"])
             bt = tokenizer(
@@ -770,11 +799,23 @@ def _export_and_finalize(
                 dynamo=False,
             )
             try:
-                from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
+                if host_native_arm64:
+                    from onnxruntime.quantization import QuantType, quantize_dynamic
 
-                q = MatMulNBitsQuantizer(model=onnx.load(str(onnx_fp32)), bits=8, block_size=64, is_symmetric=True, accuracy_level=4)
-                q.process()
-                q.model.save_model_to_file(str(onnx_final))
+                    quantize_dynamic(
+                        model_input=str(onnx_fp32),
+                        model_output=str(onnx_final),
+                        weight_type=QuantType.QUInt8,
+                        per_channel=True,
+                        reduce_range=False,
+                        op_types_to_quantize=["MatMul", "Gemm"],
+                    )
+                else:
+                    from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
+
+                    q = MatMulNBitsQuantizer(model=onnx.load(str(onnx_fp32)), bits=8, block_size=64, is_symmetric=True, accuracy_level=4)
+                    q.process()
+                    q.model.save_model_to_file(str(onnx_final))
                 sess = ort.InferenceSession(str(onnx_final), providers=["CPUExecutionProvider"])
                 ort_out = np.asarray(sess.run(None, {
                     "input_ids": bt["input_ids"].numpy().astype(np.int64),

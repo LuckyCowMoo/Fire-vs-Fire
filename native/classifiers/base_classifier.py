@@ -84,6 +84,32 @@ class BaseClassifier(ABC):
             detected = False
         cls._is_snapdragon_cached = detected
         return detected
+
+    @staticmethod
+    def is_native_windows_arm64() -> bool:
+        """Return True only when running inside a native Windows ARM64 Python process."""
+        return sys.platform == "win32" and (platform.machine() or "").strip().lower() in ("arm64", "aarch64")
+
+    @staticmethod
+    def is_qnn_compatible_onnx(onnx_path: Path) -> bool:
+        """Return True if an ONNX graph is eligible for Hexagon NPU QNN execution."""
+        stem = Path(onnx_path).stem.lower()
+        if "int8" in stem and "qdq" not in stem and "qnn" not in stem:
+            return False
+        return True
+
+    @staticmethod
+    def softmax_class_probs_np(logits: Any, class_index: int = 1) -> List[float]:
+        """Compute softmax probabilities for `class_index` in float64 NumPy without PyTorch."""
+        import numpy as np
+
+        arr = np.asarray(logits, dtype=np.float64)
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        shifted = arr - np.max(arr, axis=-1, keepdims=True)
+        exp_arr = np.exp(shifted)
+        probs = exp_arr / np.sum(exp_arr, axis=-1, keepdims=True)
+        return [float(x) for x in probs[:, class_index].tolist()]
     
     def __init__(self, model_path: Optional[Path] = None):
         """
@@ -626,16 +652,66 @@ class BaseClassifier(ABC):
         ]
 
     @staticmethod
+    def ensure_qnn_ep_registered(ort_module: Any = None) -> bool:
+        """Register the onnxruntime-qnn plugin EP on native Windows ARM64 when installed."""
+        if not BaseClassifier.is_native_windows_arm64():
+            return False
+        try:
+            ort = ort_module
+            if ort is None:
+                import onnxruntime as ort
+            if "QNNExecutionProvider" in (ort.get_available_providers() or ()):
+                return True
+            if not hasattr(ort, "register_execution_provider_library"):
+                return False
+            import onnxruntime_qnn
+
+            ep_name = onnxruntime_qnn.get_ep_name() if hasattr(onnxruntime_qnn, "get_ep_name") else "QNNExecutionProvider"
+            lib_path = onnxruntime_qnn.get_library_path()
+            ort.register_execution_provider_library(ep_name, lib_path)
+            return "QNNExecutionProvider" in (ort.get_available_providers() or ())
+        except Exception:
+            return False
+
+    @staticmethod
     def get_onnx_provider_options(chosen_providers: List[str]) -> List[Dict[str, Any]]:
         """Configure provider-specific accelerator options."""
         options = []
+        is_arm64 = BaseClassifier.is_native_windows_arm64()
         for p in chosen_providers:
             if p == "QNNExecutionProvider":
-                options.append({
-                    "backend_path": "QnnHtp.dll",
-                    "profiling_level": "off",
-                    "enable_htp_fp16_precision": "1",
-                })
+                if is_arm64:
+                    qnn_backend = "QnnHtp.dll"
+                    try:
+                        import onnxruntime_qnn
+
+                        if hasattr(onnxruntime_qnn, "get_qnn_htp_path"):
+                            htp_p = Path(onnxruntime_qnn.get_qnn_htp_path())
+                            if htp_p.is_file():
+                                qnn_backend = str(htp_p)
+                    except Exception:
+                        pass
+                    if qnn_backend == "QnnHtp.dll":
+                        try:
+                            import onnxruntime as ort
+
+                            capi_htp = Path(ort.__file__).resolve().parent / "capi" / "QnnHtp.dll"
+                            if capi_htp.is_file():
+                                qnn_backend = str(capi_htp)
+                        except Exception:
+                            pass
+                    options.append({
+                        "backend_path": qnn_backend,
+                        "profiling_level": "off",
+                        "enable_htp_fp16_precision": "1",
+                        "htp_performance_mode": "burst",
+                    })
+                else:
+                    options.append({
+                        "backend_path": "QnnHtp.dll",
+                        "profiling_level": "off",
+                        "enable_htp_fp16_precision": "1",
+                    })
             elif p == "CoreMLExecutionProvider":
                 options.append({"coreml_flags": "0x001"})  # ANE + GPU + CPU
             else:
@@ -659,13 +735,99 @@ class BaseClassifier(ABC):
 
     @staticmethod
     def filter_onnx_providers_for_model(onnx_path: Path, providers: List[str]) -> List[str]:
-        """Keep Qualcomm Snapdragon on CPU emulation and avoid DirectML INT8 GPU/CPU ping-pong stalls."""
+        """Select hardware ONNX providers while keeping x64 Snapdragon on CPU and QNN on compatible ARM64 graphs."""
         filtered = list(providers or [])
+        if BaseClassifier.is_native_windows_arm64():
+            filtered = [p for p in filtered if p != "DmlExecutionProvider"]
+            if not BaseClassifier.is_qnn_compatible_onnx(onnx_path):
+                filtered = [p for p in filtered if p != "QNNExecutionProvider"]
+            return filtered or ["CPUExecutionProvider"]
         if BaseClassifier.is_snapdragon_system():
             filtered = [p for p in filtered if p not in ("QNNExecutionProvider", "DmlExecutionProvider")]
         if "int8" in Path(onnx_path).stem.lower():
             filtered = [p for p in filtered if p != "DmlExecutionProvider"]
         return filtered or ["CPUExecutionProvider"]
+
+    @staticmethod
+    def create_onnx_session_with_qnn_cache(
+        onnx_path: Path,
+        sess_opts: Any,
+        providers: List[str],
+        provider_options: Optional[List[Dict[str, Any]]] = None,
+    ) -> Any:
+        """Create an ORT InferenceSession, binding plugin QNN NPU device and caching context binaries on Windows ARM64."""
+        import onnxruntime as ort
+
+        def _make_opts(enable_qnn_compile_ctx: Optional[Path] = None) -> Any:
+            opts_obj = ort.SessionOptions()
+            BaseClassifier.configure_onnx_session_options(opts_obj, ort)
+            if sess_opts is not None and hasattr(sess_opts, "log_severity_level"):
+                opts_obj.log_severity_level = sess_opts.log_severity_level
+            if enable_qnn_compile_ctx is not None:
+                opts_obj.add_session_config_entry("ep.context_enable", "1")
+                opts_obj.add_session_config_entry("ep.context_embed_mode", "1")
+                opts_obj.add_session_config_entry("ep.context_file_path", str(enable_qnn_compile_ctx))
+            return opts_obj
+
+        def _open_sess(model_file: Path, enable_qnn_compile_ctx: Optional[Path] = None) -> Any:
+            use_qnn = bool(providers and providers[0] == "QNNExecutionProvider")
+            if use_qnn and BaseClassifier.is_native_windows_arm64() and hasattr(ort, "get_ep_devices"):
+                BaseClassifier.ensure_qnn_ep_registered(ort)
+                npu_devs = [
+                    d for d in ort.get_ep_devices()
+                    if d.ep_name == "QNNExecutionProvider" and "NPU" in str(d.device.type)
+                ]
+                opts_obj = _make_opts(enable_qnn_compile_ctx)
+                if npu_devs and hasattr(opts_obj, "add_provider_for_devices"):
+                    qnn_opts = (
+                        dict(provider_options[0])
+                        if provider_options
+                        else BaseClassifier.get_onnx_provider_options(["QNNExecutionProvider"])[0]
+                    )
+                    opts_obj.add_provider_for_devices(npu_devs, qnn_opts)
+                    return ort.InferenceSession(str(model_file), sess_options=opts_obj)
+
+            opts_obj = _make_opts(enable_qnn_compile_ctx) if enable_qnn_compile_ctx is not None else sess_opts
+            if provider_options:
+                try:
+                    return ort.InferenceSession(
+                        str(model_file),
+                        sess_options=opts_obj,
+                        providers=providers,
+                        provider_options=provider_options,
+                    )
+                except Exception:
+                    pass
+            return ort.InferenceSession(str(model_file), sess_options=opts_obj, providers=providers)
+
+        if not BaseClassifier.is_native_windows_arm64() or not providers or providers[0] != "QNNExecutionProvider":
+            return _open_sess(onnx_path)
+
+        model_path = Path(onnx_path)
+        if model_path.stem.endswith("_qnn_ctx"):
+            return _open_sess(model_path)
+
+        cache_dir = model_path.parent / ".qnn_cache"
+        ctx_path: Optional[Path] = None
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            st = model_path.stat()
+            ctx_path = cache_dir / f"{model_path.stem}_{st.st_size}_{st.st_mtime_ns}_{ort.__version__}_qnn_ctx.onnx"
+            if ctx_path.is_file() and ctx_path.stat().st_size > 0:
+                try:
+                    return _open_sess(ctx_path)
+                except Exception:
+                    ctx_path.unlink(missing_ok=True)
+
+            for stale in cache_dir.glob(f"{model_path.stem}_*_qnn_ctx.onnx"):
+                if stale != ctx_path:
+                    stale.unlink(missing_ok=True)
+
+            return _open_sess(model_path, enable_qnn_compile_ctx=ctx_path)
+        except Exception:
+            if ctx_path is not None and ctx_path.exists():
+                ctx_path.unlink(missing_ok=True)
+            return _open_sess(model_path)
 
     @staticmethod
     def ensure_cuda_dll_paths() -> None:
@@ -715,6 +877,7 @@ class BaseClassifier(ABC):
     @staticmethod
     def select_onnx_providers(onnx_path: Path, ort_module: Any, allow_cpu_fallback: bool = True) -> List[str]:
         """Order ONNX Runtime execution providers, optionally excluding CPU fallback."""
+        BaseClassifier.ensure_qnn_ep_registered(ort_module)
         avail = list(ort_module.get_available_providers() or [])
         preferred = BaseClassifier.get_preferred_onnx_providers()
         chosen = [p for p in preferred if p in avail]

@@ -6,10 +6,12 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from io import BytesIO
@@ -29,6 +31,160 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 JOBS_DIR = REPO_ROOT / "native" / "bellows_jobs"
 ACTIVE_JOB_PTR = JOBS_DIR / "active_job.json"
 HF_BASE_BASE_URL = "https://huggingface.co/datasets/LuckyCow/fvf-bellows-base/resolve/main"
+BELLOWS_X64_VENV_DIR = BELLOWS_CACHE_DIR / "venv_x64"
+BELLOWS_X64_PYTHON_DIR = BELLOWS_CACHE_DIR / "python_x64"
+_BELLOWS_ENV_LOCK = threading.Lock()
+
+
+def _is_native_windows_arm64() -> bool:
+    return sys.platform == "win32" and (platform.machine() or "").strip().lower() in ("arm64", "aarch64")
+
+
+def _probe_python_x64(py_exe: Path) -> bool:
+    if not py_exe or not py_exe.is_file():
+        return False
+    try:
+        out = subprocess.check_output(
+            [str(py_exe), "-c", "import sys, platform; print(platform.machine(), sys.version_info[0], sys.version_info[1])"],
+            text=True,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).strip()
+        parts = out.split()
+        return len(parts) == 3 and parts[0].upper() == "AMD64" and (int(parts[1]), int(parts[2])) in ((3, 11), (3, 12))
+    except Exception:
+        return False
+
+
+def _find_or_install_base_x64_python() -> Path:
+    candidates: List[Path] = []
+    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+    if str(local_app):
+        candidates.extend([
+            local_app / "Programs" / "Python" / "Python311" / "python.exe",
+            local_app / "Programs" / "Python" / "Python312" / "python.exe",
+        ])
+    for pf_var in ("ProgramFiles", "ProgramFiles(x86)"):
+        pf = Path(os.environ.get(pf_var, ""))
+        if str(pf):
+            candidates.extend([pf / "Python311" / "python.exe", pf / "Python312" / "python.exe"])
+    if BELLOWS_X64_PYTHON_DIR.is_dir():
+        candidates.extend(BELLOWS_X64_PYTHON_DIR.rglob("python.exe"))
+    for tag in ("-3.11-64", "-3.12-64"):
+        try:
+            p = subprocess.check_output(
+                ["py", tag, "-c", "import sys; print(sys.executable)"],
+                text=True,
+                timeout=8,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).strip()
+            if p:
+                candidates.insert(0, Path(p))
+        except Exception:
+            pass
+    for cand in candidates:
+        if _probe_python_x64(cand):
+            return cand
+
+    # Bootstrap portable x64 Python 3.11 via uv into BELLOWS_X64_PYTHON_DIR
+    uv_exe = REPO_ROOT / ".uv" / "uv.exe"
+    if not uv_exe.is_file():
+        uv_which = shutil.which("uv")
+        if uv_which:
+            uv_exe = Path(uv_which)
+        else:
+            uv_dir = BELLOWS_CACHE_DIR / ".uv_bin"
+            uv_dir.mkdir(parents=True, exist_ok=True)
+            ps_cmd = f"$env:UV_UNMANAGED_INSTALL='{uv_dir}'; irm https://astral.sh/uv/install.ps1 | iex"
+            subprocess.check_call(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+                timeout=180,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            uv_exe = uv_dir / "uv.exe"
+
+    BELLOWS_X64_PYTHON_DIR.mkdir(parents=True, exist_ok=True)
+    subprocess.check_call(
+        [str(uv_exe), "python", "install", "cpython-3.11-windows-x86_64-none", "--install-dir", str(BELLOWS_X64_PYTHON_DIR)],
+        timeout=300,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    for found in BELLOWS_X64_PYTHON_DIR.rglob("python.exe"):
+        if _probe_python_x64(found):
+            return found
+    raise RuntimeError("Could not locate or provision an x64 Python 3.11/3.12 interpreter for FvF Bellows.")
+
+
+def ensure_bellows_x64_python(send_fn: Optional[Callable[[Dict[str, Any]], None]] = None) -> Path:
+    """Ensure the isolated x64 PyTorch training/gatekeeper venv exists when host runs native Windows ARM64."""
+    if not _is_native_windows_arm64():
+        return Path(sys.executable)
+
+    with _BELLOWS_ENV_LOCK:
+        venv_py = BELLOWS_X64_VENV_DIR / "Scripts" / "python.exe"
+        verify_code = "import torch, torchvision, timm, transformers, onnx, onnxruntime"
+        if venv_py.is_file():
+            rc = subprocess.run(
+                [str(venv_py), "-c", verify_code],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).returncode
+            if rc == 0:
+                return venv_py
+
+        def _emit(msg: str, pct: int) -> None:
+            if send_fn is not None:
+                try:
+                    send_fn({
+                        "ok": True,
+                        "type": "bellowsProgress",
+                        "stage": "ethics",
+                        "phase": "bellows_env",
+                        "message": msg,
+                        "percent": pct,
+                        "timestamp": int(time.time() * 1000),
+                    })
+                except Exception:
+                    pass
+
+        _emit("Setting up isolated x64 Bellows PyTorch engine (first run on ARM64)...", 10)
+        base_py = _find_or_install_base_x64_python()
+        if not venv_py.is_file():
+            subprocess.check_call(
+                [str(base_py), "-m", "venv", str(BELLOWS_X64_VENV_DIR)],
+                timeout=180,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        _emit("Installing PyTorch & Bellows training dependencies into isolated x64 environment...", 30)
+        subprocess.check_call(
+            [str(venv_py), "-m", "pip", "install", "--upgrade", "pip"],
+            timeout=180,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        subprocess.check_call(
+            [
+                str(venv_py),
+                "-m",
+                "pip",
+                "install",
+                "--default-timeout=1000",
+                "torch",
+                "torchvision",
+                "timm",
+                "transformers",
+                "safetensors",
+                "pillow",
+                "numpy",
+                "scikit-learn",
+                "pyarrow",
+                "onnx",
+                "onnxruntime",
+            ],
+            timeout=900,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return venv_py
 
 ACTIVE_JOB_STATES = {"initializing", "downloading_backbone", "unpacking_dataset", "running", "exporting"}
 
@@ -339,7 +495,79 @@ def bellows_check_ethics(
             "timestamp": int(time.time() * 1000),
         })
 
-    result = check_bellows_ethics(modality, prompt, BELLOWS_CACHE_DIR, progress_cb=on_prog)
+    if _is_native_windows_arm64():
+        from bellows_ethics import _deterministic_screen
+
+        clean_mod = "text" if modality.lower() == "text" else "image"
+        clean_prompt = prompt.strip()
+        det = _deterministic_screen(clean_prompt)
+        if det is not None:
+            det["modality"] = clean_mod
+            det["prompt"] = clean_prompt
+            on_prog({"phase": "done", "message": "Deterministic policy check complete.", "percent": 100})
+            result = det
+        else:
+            try:
+                x64_py = ensure_bellows_x64_python(send_fn)
+                ethics_script = REPO_ROOT / "native" / "bellows_ethics.py"
+                proc = subprocess.Popen(
+                    [
+                        str(x64_py),
+                        "-u",
+                        str(ethics_script),
+                        "--cli-json",
+                        "--modality",
+                        clean_mod,
+                        "--prompt",
+                        clean_prompt,
+                        "--cache-dir",
+                        str(BELLOWS_CACHE_DIR),
+                    ],
+                    cwd=str(REPO_ROOT),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                assert proc.stderr is not None
+                for raw_ln in proc.stderr:
+                    ln = raw_ln.strip()
+                    if not ln:
+                        continue
+                    try:
+                        ev_obj = json.loads(ln)
+                        if isinstance(ev_obj, dict) and ev_obj.get("event") == "progress":
+                            on_prog(ev_obj.get("payload") or {})
+                    except Exception:
+                        pass
+                out_str, _ = proc.communicate(timeout=240)
+                parsed = None
+                for raw_ln in reversed((out_str or "").splitlines()):
+                    ln = raw_ln.strip()
+                    if not ln:
+                        continue
+                    try:
+                        obj = json.loads(ln)
+                        if isinstance(obj, dict) and obj.get("event") == "result":
+                            parsed = obj.get("payload")
+                            break
+                    except Exception:
+                        pass
+                if not isinstance(parsed, dict):
+                    raise RuntimeError("No structured result returned from isolated x64 ethical gatekeeper")
+                result = parsed
+            except Exception as exc:
+                result = {
+                    "allowed": True,
+                    "category": "ok",
+                    "reason": f"Passed deterministic ethical rules (isolated local guard unavailable: {type(exc).__name__}).",
+                    "source": "deterministic_fallback",
+                    "modality": clean_mod,
+                    "prompt": clean_prompt,
+                    "warning": str(exc),
+                }
+    else:
+        result = check_bellows_ethics(modality, prompt, BELLOWS_CACHE_DIR, progress_cb=on_prog)
     resp: Dict[str, Any] = {
         "ok": True,
         "type": "bellowsEthicsResult",
@@ -614,6 +842,7 @@ def bellows_start_training(
         "tier": tier,
         "suggested_threshold": thresh,
         "auto_threshold": bool(auto_thresh),
+        **({"host_native_arm64": True} if _is_native_windows_arm64() else {}),
         **({"epochs_override": int(msg["epochsOverride"])} if msg.get("epochsOverride") else {}),
     }
     (job_dir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -626,6 +855,7 @@ def bellows_start_training(
         pass
 
     trainer_script = REPO_ROOT / "native" / "bellows_trainer.py"
+    trainer_python = str(ensure_bellows_x64_python()) if _is_native_windows_arm64() else sys.executable
     log_file = open(job_dir / "train.log", "w", encoding="utf-8")
     popen_kwargs: Dict[str, Any] = {
         "cwd": str(REPO_ROOT),
@@ -643,7 +873,7 @@ def bellows_start_training(
         popen_kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(
-        [sys.executable, "-u", str(trainer_script), "--job-dir", str(job_dir)],
+        [trainer_python, "-u", str(trainer_script), "--job-dir", str(job_dir)],
         **popen_kwargs,
     )
     log_file.close()

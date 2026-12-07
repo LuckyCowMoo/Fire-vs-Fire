@@ -1,5 +1,7 @@
 # Virtual environments & auto-provisioned standalone Python
 .venv/
+.venv_arm64/
+.venv_*/
 .venv311/
 .venv_sys/
 .python/
@@ -7,6 +9,9 @@
 venv/
 env/
 ENV/
+
+# QNN compiled NPU context caches
+native/classifiers/.qnn_cache/
 
 # Model binary weights - DO NOT COMMIT (Upload to GitHub Releases / Hugging Face)
 *.pt

@@ -45,3 +45,8 @@ class FvfHeimdall04BClassifier(HeimdallBaseClassifier):
         "fvf_heimdall_04_b_best.pt",
     )
     LEGACY_CHECKPOINT_SUBDIRS: Tuple[str, ...] = ("fvf_heimdall_04_b",)
+
+    def get_arguments(self):
+        if HeimdallBaseClassifier.is_native_windows_arm64():
+            return []
+        return super().get_arguments()

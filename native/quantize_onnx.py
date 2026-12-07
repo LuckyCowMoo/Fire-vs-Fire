@@ -244,15 +244,106 @@ def export_heimdall_04_b_onnx(classifiers_dir: Optional[Path] = None) -> bool:
     return True
 
 
+def export_heimdall_04_b_qnn_qdq(classifiers_dir: Optional[Path] = None) -> bool:
+    """Export static-shape A16W8 QNN QDQ ONNX (`fvf_heimdall_04_b_qnn_qdq.onnx`) from FP32 ONNX."""
+    import tempfile
+    import numpy as np
+    import onnx
+    import onnxruntime as ort
+    from PIL import Image
+    from onnxruntime.quantization import CalibrationDataReader, CalibrationMethod, QuantType, quantize
+    from onnxruntime.quantization.execution_providers.qnn import get_qnn_qdq_config, qnn_preprocess_model
+    from onnxruntime.tools.onnx_model_utils import fix_output_shapes, make_input_shape_fixed
+
+    here = classifiers_dir or (Path(__file__).resolve().parent / "classifiers")
+    repo_root = here.parents[1]
+    fp32_path = here / "fvf_heimdall_04_b_best.onnx"
+    out_qdq_path = here / "fvf_heimdall_04_b_qnn_qdq.onnx"
+    if not fp32_path.is_file():
+        print(f"[ERROR] FP32 ONNX model not found: {fp32_path}")
+        return False
+
+    if str(here) not in sys.path:
+        sys.path.insert(0, str(here))
+    from _heimdall_arm64_np import ForensicChannelExtractor24Numpy, prepare_pair_3crop_np
+
+    calib_paths: list[Path] = []
+    nasa_dir = repo_root / "native" / "image_libraries" / "nasa_space"
+    if nasa_dir.is_dir():
+        calib_paths.extend(sorted(nasa_dir.glob("*.jpg"))[:20])
+    preview = repo_root / "options" / "preview-fire.jpg"
+    if preview.is_file():
+        calib_paths.append(preview)
+    if not calib_paths:
+        print("[ERROR] No calibration images found for QNN A16W8 export.")
+        return False
+
+    ext_np = ForensicChannelExtractor24Numpy(standardize_forensic=True)
+    calib_feeds = []
+    for p in calib_paths:
+        with Image.open(p) as im:
+            g, n = prepare_pair_3crop_np(im.convert("RGB"), 256)
+        ch24 = ext_np(n)[None, ...].astype(np.float32)
+        calib_feeds.append({"global_rgb": g[None, ...].copy(), "forensic_3crops_24ch": ch24.copy()})
+
+    class _CalibReader(CalibrationDataReader):
+        def __init__(self) -> None:
+            self._it = iter(calib_feeds)
+
+        def get_next(self):
+            return next(self._it, None)
+
+        def rewind(self) -> None:
+            self._it = iter(calib_feeds)
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        static_fp32 = td_path / "static_fp32.onnx"
+        preproc_fp32 = td_path / "preproc_fp32.onnx"
+        m = onnx.load(str(fp32_path), load_external_data=True)
+        make_input_shape_fixed(m.graph, "global_rgb", [1, 3, 256, 256])
+        make_input_shape_fixed(m.graph, "forensic_3crops_24ch", [1, 3, 24, 256, 256])
+        fix_output_shapes(m)
+        onnx.save_model(m, str(static_fp32), save_as_external_data=False)
+
+        modified = qnn_preprocess_model(str(static_fp32), str(preproc_fp32), fuse_layernorm=False, save_as_external_data=False)
+        target_fp32 = preproc_fp32 if (modified and preproc_fp32.is_file()) else static_fp32
+
+        q_cfg = get_qnn_qdq_config(
+            target_fp32,
+            _CalibReader(),
+            calibrate_method=CalibrationMethod.MinMax,
+            activation_type=QuantType.QUInt16,
+            weight_type=QuantType.QUInt8,
+            per_channel=False,
+        )
+        for stale in (out_qdq_path, Path(str(out_qdq_path) + ".data")):
+            stale.unlink(missing_ok=True)
+        quantize(str(target_fp32), str(out_qdq_path), q_cfg)
+        sidecar = Path(str(out_qdq_path) + ".data")
+        if sidecar.is_file():
+            mq = onnx.load(str(out_qdq_path), load_external_data=True)
+            onnx.save_model(mq, str(out_qdq_path), save_as_external_data=False)
+            sidecar.unlink(missing_ok=True)
+
+    print(f"[QNN Export] Saved {out_qdq_path.name} ({out_qdq_path.stat().st_size / (1024 * 1024):.1f} MB)")
+    return out_qdq_path.is_file() and out_qdq_path.stat().st_size > 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Quantize Fire vs Fire ONNX models to INT8.")
     parser.add_argument("--model", type=str, help="Path to input .onnx model")
     parser.add_argument("--output", type=str, default=None, help="Path for quantized .onnx output")
     parser.add_argument("--export-heimdall04b", action="store_true", help="Export and quantize fvf_heimdall_04_b_best.pt")
+    parser.add_argument("--export-qnn-qdq", action="store_true", help="Export A16W8 static QNN QDQ ONNX for Windows ARM64 NPU")
     args = parser.parse_args()
 
     if args.export_heimdall04b:
         ok = export_heimdall_04_b_onnx()
+        sys.exit(0 if ok else 1)
+
+    if args.export_qnn_qdq:
+        ok = export_heimdall_04_b_qnn_qdq()
         sys.exit(0 if ok else 1)
 
     if args.model:

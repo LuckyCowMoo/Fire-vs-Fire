@@ -386,6 +386,16 @@ def create_ort_session_with_warmup(
 
     available = ort.get_available_providers()
     excluded = set(exclude_providers)
+    try:
+        from .base_classifier import BaseClassifier
+    except Exception:
+        from base_classifier import BaseClassifier
+
+    if BaseClassifier.is_native_windows_arm64():
+        BaseClassifier.configure_onnx_session_options(sess_options, ort)
+        excluded.add("DmlExecutionProvider")
+        if not BaseClassifier.is_qnn_compatible_onnx(Path(onnx_path)):
+            excluded.add("QNNExecutionProvider")
     providers_to_try = [
         ep
         for ep in (

@@ -29,12 +29,15 @@ class ResNet50SpiderClassifier(BaseClassifier):
 
     def __init__(self, model_path: Optional[Path] = None):
         super().__init__(model_path)
+        self._configured_model_path = model_path
 
         self.torch = None
         self.nn = None
         self.models = None
         self.transforms = None
         self.Image = None
+        self.np = None
+        self._arm64_np_mode: bool = False
         self._SpiderResNet50 = None
 
         self._preprocess = None
@@ -53,8 +56,33 @@ class ResNet50SpiderClassifier(BaseClassifier):
             pass
 
     def _ensure_imports(self) -> bool:
+        if self._arm64_np_mode and self.np is not None:
+            return True
         if self.torch is not None:
             return True
+
+        if BaseClassifier.is_native_windows_arm64():
+            try:
+                import numpy as np
+                from PIL import Image
+
+                self.np = np
+                self.Image = Image
+                self._arm64_np_mode = True
+                mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(3, 1, 1)
+                std = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(3, 1, 1)
+
+                def _np_preprocess(pil_img: Any) -> Any:
+                    resized = pil_img.resize((224, 224), Image.Resampling.BILINEAR)
+                    arr = np.asarray(resized, dtype=np.float32) / np.float32(255.0)
+                    chw = np.transpose(arr, (2, 0, 1))
+                    return np.ascontiguousarray((chw - mean) / std, dtype=np.float32)
+
+                self._preprocess = _np_preprocess
+                return True
+            except Exception as exc:
+                self._log(f"[ResNet50Spider] Failed to import ARM64 NumPy libraries: {exc}")
+                return False
 
         try:
             import torch
@@ -94,6 +122,10 @@ class ResNet50SpiderClassifier(BaseClassifier):
             return False
 
     def _find_onnx_candidates(self) -> List[Path]:
+        if self._configured_model_path is not None:
+            mp = Path(self._configured_model_path)
+            if mp.suffix.lower() == ".onnx" and mp.is_file():
+                return [mp]
         candidates: List[Path] = []
         seen: Set[Path] = set()
         search_dirs: List[Path] = []
@@ -105,7 +137,18 @@ class ResNet50SpiderClassifier(BaseClassifier):
             search_dirs.append(mp.parent)
         search_dirs.append(Path(__file__).resolve().parent)
         for base_dir in search_dirs:
-            for cand in (base_dir / "spider_detector_resnet50_int8.onnx", base_dir / "spider_detector_resnet50.onnx"):
+            names = [
+                "spider_detector_resnet50_int8.onnx",
+                "spider_detector_resnet50.onnx",
+            ]
+            if BaseClassifier.is_native_windows_arm64():
+                names = [
+                    "spider_detector_resnet50_qnn_ctx.onnx",
+                    "spider_detector_resnet50_qnn_qdq.onnx",
+                    "spider_detector_resnet50_qnn_fp16.onnx",
+                ] + names
+            for fname in names:
+                cand = base_dir / fname
                 if cand.is_file() and cand.resolve() not in seen:
                     candidates.append(cand)
                     seen.add(cand.resolve())
@@ -145,7 +188,9 @@ class ResNet50SpiderClassifier(BaseClassifier):
 
         sess_opts = ort.SessionOptions()
         BaseClassifier.configure_onnx_session_options(sess_opts, ort)
-        if opts:
+        if BaseClassifier.is_native_windows_arm64():
+            session = BaseClassifier.create_onnx_session_with_qnn_cache(onnx_path, sess_opts, providers, opts)
+        elif opts:
             try:
                 session = ort.InferenceSession(
                     str(onnx_path), sess_options=sess_opts, providers=providers, provider_options=opts
@@ -180,7 +225,7 @@ class ResNet50SpiderClassifier(BaseClassifier):
                     raise
 
             active_ep = self.ort_session.get_providers()[0]
-            self.device = self.torch.device("cpu")
+            self.device = self.torch.device("cpu") if self.torch is not None else "cpu"
             self._device_info = {
                 "device": active_ep,
                 "name": f"ONNX Runtime ({active_ep})",
@@ -341,9 +386,23 @@ class ResNet50SpiderClassifier(BaseClassifier):
         if not valid_tensors:
             return None, []
 
+        if self._arm64_np_mode or self.torch is None:
+            return self.np.stack(valid_tensors, axis=0).astype(self.np.float32), valid_indices
+
         target_dev = self.device if (self.ort_session is None and self.device is not None) else self.torch.device("cpu")
         batch_tensor = self.torch.stack(valid_tensors).to(target_dev)
         return batch_tensor, valid_indices
+
+    def _run_spider_ort(self, inp_name: str, inp_np: Any) -> Any:
+        inps = self.ort_session.get_inputs()
+        if inp_np.shape[0] > 1 and inps and len(getattr(inps[0], "shape", ())) >= 1 and inps[0].shape[0] == 1:
+            import numpy as np
+
+            return np.concatenate(
+                [self.ort_session.run(None, {inp_name: inp_np[i : i + 1]})[0] for i in range(inp_np.shape[0])],
+                axis=0,
+            )
+        return self.ort_session.run(None, {inp_name: inp_np})[0]
 
     def classify_batch(self, batch_tensor: Any) -> List[float]:
         if not self._is_loaded or batch_tensor is None:
@@ -355,7 +414,7 @@ class ResNet50SpiderClassifier(BaseClassifier):
                     inp_name = self.ort_session.get_inputs()[0].name
                     inp_np = batch_tensor.cpu().numpy() if hasattr(batch_tensor, "cpu") else batch_tensor
                     try:
-                        logits_np = self.ort_session.run(None, {inp_name: inp_np})[0]
+                        logits_np = self._run_spider_ort(inp_name, inp_np)
                     except Exception as run_exc:
                         active_ep = self.ort_session.get_providers()[0]
                         if active_ep != "CPUExecutionProvider" and self.model_path and str(self.model_path).lower().endswith(".onnx"):
@@ -368,13 +427,17 @@ class ResNet50SpiderClassifier(BaseClassifier):
                                 "name": "ONNX Runtime (CPUExecutionProvider)",
                                 "backend": "CPU",
                             }
-                            logits_np = self.ort_session.run(None, {inp_name: inp_np})[0]
+                            logits_np = self._run_spider_ort(inp_name, inp_np)
                         else:
                             raise
+                    if self.torch is None:
+                        return BaseClassifier.softmax_class_probs_np(logits_np, 1)
                     logits_t = self.torch.from_numpy(logits_np)
                     probs = self.torch.softmax(logits_t, dim=1)
                     return [float(s) for s in probs[:, 1].tolist()]
                 except Exception as ort_exc:
+                    if self.torch is None:
+                        raise
                     pt_cands = self._find_pt_candidates()
                     if not pt_cands:
                         raise

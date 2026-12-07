@@ -48,6 +48,9 @@ class HeimdallBaseClassifier(BaseClassifier):
         self.Image = None
         self.ort_session = None
         self._extractor = None
+        self._arm64_np_mode: bool = False
+        self._prepare_pair_np = None
+        self._extractor_np_cls = None
 
         self._device_info: Dict[str, Any] = {
             "device": "unknown",
@@ -84,8 +87,29 @@ class HeimdallBaseClassifier(BaseClassifier):
         return self._device_info
 
     def _ensure_imports(self) -> bool:
+        if self._arm64_np_mode and self.np is not None:
+            return True
         if self.torch is not None:
             return True
+        if BaseClassifier.is_native_windows_arm64():
+            try:
+                import numpy as np
+                from PIL import Image
+
+                try:
+                    from ._heimdall_arm64_np import ForensicChannelExtractor24Numpy, prepare_pair_3crop_np
+                except Exception:
+                    from _heimdall_arm64_np import ForensicChannelExtractor24Numpy, prepare_pair_3crop_np
+
+                self.np = np
+                self.Image = Image
+                self._prepare_pair_np = prepare_pair_3crop_np
+                self._extractor_np_cls = ForensicChannelExtractor24Numpy
+                self._arm64_np_mode = True
+                return True
+            except Exception as exc:
+                self._log(f"Failed to import ARM64 NumPy libraries: {exc}")
+                return False
         try:
             import numpy as np
             import torch
@@ -104,6 +128,10 @@ class HeimdallBaseClassifier(BaseClassifier):
     def _find_onnx_candidates(self) -> List[Path]:
         candidates: List[Path] = []
         seen: Set[Path] = set()
+        if self._configured_model_path is not None:
+            mp = Path(self._configured_model_path)
+            if mp.suffix.lower() == ".onnx" and mp.is_file():
+                return [mp]
         if self.model_path:
             mp = Path(self.model_path)
             if mp.suffix.lower() == ".onnx" and mp.is_file():
@@ -111,6 +139,24 @@ class HeimdallBaseClassifier(BaseClassifier):
                 candidates.append(mp)
                 seen.add(resolved)
         here = Path(__file__).resolve().parent
+        if BaseClassifier.is_native_windows_arm64():
+            prefixes: List[str] = []
+            for filename in self.CHECKPOINT_CANDIDATES:
+                if not filename.lower().endswith(".onnx"):
+                    continue
+                stem = Path(filename).stem
+                for tag in ("_int8", "_best"):
+                    if stem.endswith(tag):
+                        stem = stem[: -len(tag)]
+                        break
+                if stem and stem not in prefixes:
+                    prefixes.append(stem)
+            for prefix in prefixes:
+                for qnn_suffix in ("qnn_ctx.onnx", "qnn_qdq.onnx", "qnn_fp16.onnx"):
+                    cand = here / f"{prefix}_{qnn_suffix}"
+                    if cand.is_file() and cand.resolve() not in seen:
+                        candidates.append(cand)
+                        seen.add(cand.resolve())
         for filename in self.CHECKPOINT_CANDIDATES:
             if not filename.lower().endswith(".onnx"):
                 continue
@@ -247,7 +293,9 @@ class HeimdallBaseClassifier(BaseClassifier):
 
         sess_opts = ort.SessionOptions()
         BaseClassifier.configure_onnx_session_options(sess_opts, ort)
-        if opts:
+        if BaseClassifier.is_native_windows_arm64():
+            session = BaseClassifier.create_onnx_session_with_qnn_cache(onnx_path, sess_opts, providers, opts)
+        elif opts:
             try:
                 session = ort.InferenceSession(
                     str(onnx_path), sess_options=sess_opts, providers=providers, provider_options=opts
@@ -282,7 +330,7 @@ class HeimdallBaseClassifier(BaseClassifier):
 
             self.ort_session = session
             active_ep = self.ort_session.get_providers()[0]
-            self.device = self.torch.device("cpu")
+            self.device = self.torch.device("cpu") if self.torch is not None else "cpu"
             self._device_info = {
                 "device": active_ep,
                 "name": f"ONNX Runtime ({active_ep})",
@@ -291,7 +339,10 @@ class HeimdallBaseClassifier(BaseClassifier):
             self.model_path = onnx_path
             inputs_meta = {inp.name: inp for inp in self.ort_session.get_inputs()}
             self._onnx_dynamic_crops = False
-            if "forensic_3crops_24ch" in inputs_meta:
+            if BaseClassifier.is_native_windows_arm64():
+                self._max_crops = 3
+                self._num_crops = 3
+            elif "forensic_3crops_24ch" in inputs_meta:
                 in_shape = getattr(inputs_meta["forensic_3crops_24ch"], "shape", (None, 3))
                 dim1 = in_shape[1] if len(in_shape) >= 2 else 3
                 self._onnx_dynamic_crops = not isinstance(dim1, int)
@@ -475,6 +526,8 @@ class HeimdallBaseClassifier(BaseClassifier):
         return glob_t.contiguous(), crops_t.contiguous()
 
     def _resolve_effective_crops(self) -> int:
+        if BaseClassifier.is_native_windows_arm64():
+            return 3
         inv = self._active_args.get("investigation")
         if inv == "fast":
             return 1
@@ -485,6 +538,29 @@ class HeimdallBaseClassifier(BaseClassifier):
     def preprocess_batch(self, inputs: List[Any], modality: str) -> Tuple[Any, List[int]]:
         if modality != "image" or not self._is_loaded:
             return None, []
+
+        if self._arm64_np_mode or self.torch is None:
+            np = self.np
+            global_list = []
+            native_list = []
+            valid_indices: List[int] = []
+            for idx, item in enumerate(inputs):
+                try:
+                    if item is None:
+                        continue
+                    glob_np, crop_np = self._prepare_pair_np(item, self._image_size)
+                    global_list.append(glob_np)
+                    native_list.append(crop_np)
+                    valid_indices.append(idx)
+                except Exception as exc:
+                    self._log(f"Preprocess failed on image {idx}: {exc}")
+                    continue
+            if not valid_indices:
+                return None, []
+            return {
+                "global_rgb": np.stack(global_list, axis=0).astype(np.float32),
+                "native_rgb": np.stack(native_list, axis=0).astype(np.float32),
+            }, valid_indices
 
         global_list = []
         native_list = []
@@ -513,13 +589,32 @@ class HeimdallBaseClassifier(BaseClassifier):
 
     def _get_extractor(self) -> Any:
         if self._extractor is None:
-            try:
-                from ._heimdall_arch import ForensicChannelExtractor24
-            except Exception:
-                from _heimdall_arch import ForensicChannelExtractor24
-            self._extractor = ForensicChannelExtractor24(standardize_forensic=True)
-            self._extractor.eval()
+            if self._arm64_np_mode or self.torch is None:
+                self._extractor = self._extractor_np_cls(standardize_forensic=True)
+            else:
+                try:
+                    from ._heimdall_arch import ForensicChannelExtractor24
+                except Exception:
+                    from _heimdall_arch import ForensicChannelExtractor24
+                self._extractor = ForensicChannelExtractor24(standardize_forensic=True)
+                self._extractor.eval()
         return self._extractor
+
+    def _run_ort_session_batch(self, feed_dict: Dict[str, Any], n_total: int) -> Any:
+        inps = self.ort_session.get_inputs()
+        is_static_b1 = bool(
+            n_total > 1
+            and inps
+            and len(getattr(inps[0], "shape", ())) >= 1
+            and inps[0].shape[0] == 1
+        )
+        if not is_static_b1:
+            return self.ort_session.run(None, feed_dict)[0]
+        chunks = []
+        for i in range(n_total):
+            sub_feed = {k: v[i : i + 1] for k, v in feed_dict.items()}
+            chunks.append(self.ort_session.run(None, sub_feed)[0])
+        return self.np.concatenate(chunks, axis=0)
 
     def classify_batch(self, batch_tensor: Any) -> List[float]:
         if not self._is_loaded or batch_tensor is None:
@@ -535,29 +630,46 @@ class HeimdallBaseClassifier(BaseClassifier):
                     input_names = [inp.name for inp in self.ort_session.get_inputs()]
                     feed_dict: Dict[str, Any] = {}
                     if "global_rgb" in input_names:
-                        feed_dict["global_rgb"] = glob_rgb.cpu().numpy().astype(self.np.float32)
+                        if hasattr(glob_rgb, "cpu"):
+                            feed_dict["global_rgb"] = glob_rgb.cpu().numpy().astype(self.np.float32)
+                        else:
+                            feed_dict["global_rgb"] = self.np.asarray(glob_rgb, dtype=self.np.float32)
 
                     if "forensic_3crops_24ch" in input_names:
-                        with self.torch.no_grad():
-                            if nat_rgb.dim() == 5:
-                                b, k, c, h, w = nat_rgb.shape
-                                flat_crops = nat_rgb.reshape(b * k, c, h, w)
-                                ch24_flat = self._get_extractor()(flat_crops)
-                                ch24 = ch24_flat.reshape(b, k, 24, h, w)
-                            else:
-                                ch24_single = self._get_extractor()(nat_rgb).unsqueeze(1)
-                                ch24 = ch24_single if self._onnx_dynamic_crops else ch24_single.repeat(1, 3, 1, 1, 1)
-                        feed_dict["forensic_3crops_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
+                        if self._arm64_np_mode or self.torch is None:
+                            b, k, c, h, w = nat_rgb.shape
+                            flat_crops = nat_rgb.reshape(b * k, c, h, w)
+                            ch24 = self._get_extractor()(flat_crops).reshape(b, k, 24, h, w)
+                            feed_dict["forensic_3crops_24ch"] = self.np.asarray(ch24, dtype=self.np.float32)
+                        else:
+                            with self.torch.no_grad():
+                                if nat_rgb.dim() == 5:
+                                    b, k, c, h, w = nat_rgb.shape
+                                    flat_crops = nat_rgb.reshape(b * k, c, h, w)
+                                    ch24_flat = self._get_extractor()(flat_crops)
+                                    ch24 = ch24_flat.reshape(b, k, 24, h, w)
+                                else:
+                                    ch24_single = self._get_extractor()(nat_rgb).unsqueeze(1)
+                                    ch24 = ch24_single if self._onnx_dynamic_crops else ch24_single.repeat(1, 3, 1, 1, 1)
+                            feed_dict["forensic_3crops_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
                     elif "forensic_24ch" in input_names:
-                        with self.torch.no_grad():
-                            crop_single = nat_rgb[:, 0] if nat_rgb.dim() == 5 else nat_rgb
+                        if self._arm64_np_mode or self.torch is None:
+                            crop_single = nat_rgb[:, 0] if nat_rgb.ndim == 5 else nat_rgb
                             ch24 = self._get_extractor()(crop_single)
-                        feed_dict["forensic_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
+                            feed_dict["forensic_24ch"] = self.np.asarray(ch24, dtype=self.np.float32)
+                        else:
+                            with self.torch.no_grad():
+                                crop_single = nat_rgb[:, 0] if nat_rgb.dim() == 5 else nat_rgb
+                                ch24 = self._get_extractor()(crop_single)
+                            feed_dict["forensic_24ch"] = ch24.cpu().numpy().astype(self.np.float32)
                     elif "native_rgb" in input_names:
-                        feed_dict["native_rgb"] = nat_rgb.cpu().numpy().astype(self.np.float32)
+                        if hasattr(nat_rgb, "cpu"):
+                            feed_dict["native_rgb"] = nat_rgb.cpu().numpy().astype(self.np.float32)
+                        else:
+                            feed_dict["native_rgb"] = self.np.asarray(nat_rgb, dtype=self.np.float32)
 
                     try:
-                        logits_np = self.ort_session.run(None, feed_dict)[0]
+                        logits_np = self._run_ort_session_batch(feed_dict, n_total)
                     except Exception as run_exc:
                         active_ep = self.ort_session.get_providers()[0]
                         if active_ep != "CPUExecutionProvider" and self.model_path and str(self.model_path).lower().endswith(".onnx"):
@@ -570,14 +682,18 @@ class HeimdallBaseClassifier(BaseClassifier):
                                 "name": "ONNX Runtime (CPUExecutionProvider)",
                                 "backend": "CPU",
                             }
-                            logits_np = self.ort_session.run(None, feed_dict)[0]
+                            logits_np = self._run_ort_session_batch(feed_dict, n_total)
                         else:
                             raise
 
+                    if self.torch is None:
+                        return BaseClassifier.softmax_class_probs_np(logits_np, self._ai_class_index)
                     logits = self.torch.from_numpy(logits_np)
                     probs = self.torch.softmax(logits, dim=-1)[:, self._ai_class_index]
                     return [float(x) for x in probs.tolist()]
                 except Exception as ort_exc:
+                    if self.torch is None:
+                        raise
                     pt_cands = self._find_pt_candidates()
                     if not pt_cands:
                         raise

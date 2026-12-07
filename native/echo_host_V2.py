@@ -1394,7 +1394,7 @@ def list_models(
 # Catalog & Release-Diff Updater Helpers
 # ============================================================================
 
-HOST_VERSION = "2.4.1"
+HOST_VERSION = "2.5.0"
 GITHUB_RELEASE_LATEST_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases/latest"
 GITHUB_RELEASES_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases"
 OFFICIAL_CATALOG_URL = "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/official_models.json"
@@ -1415,6 +1415,7 @@ DEFAULT_HOST_FILES = (
     "native/bellows_host_handlers.py",
     "native/classifiers/base_classifier.py",
     "native/classifiers/_heimdall_arch.py",
+    "native/classifiers/_heimdall_arm64_np.py",
     "native/classifiers/_heimdall_base.py",
     "native/classifiers/Resnet50_spider.py",
     "native/classifiers/mimir_extractor.py",
@@ -2188,8 +2189,12 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
             resp["requestId"] = request_id
         return resp
 
+    is_arm64_npu_host = BaseClassifier.is_native_windows_arm64()
+    arm64_npu_entries = [fe for fe in files if fe.get("arm64_npu")] if is_arm64_npu_host else []
+    has_arm64_npu_entry = bool(arm64_npu_entries)
+
     # The total download size is already known and displayed on the model tile
-    prefer_cuda_pt = _has_cuda_torch() and any(
+    prefer_cuda_pt = (not is_arm64_npu_host) and _has_cuda_torch() and any(
         str(fe.get("type") or "") == "weights_pt" for fe in files
     )
     if prefer_cuda_pt:
@@ -2198,6 +2203,8 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
             [fe for fe in files if str(fe.get("type") or "") == "weights_pt"]
             + [fe for fe in files if str(fe.get("type") or "") != "weights_pt"]
         )
+    elif has_arm64_npu_entry:
+        files = arm64_npu_entries + [fe for fe in files if not fe.get("arm64_npu")]
     catalog_mb = float(target_model.get("size_mb") or 0.0)
     known_total_bytes = int(catalog_mb * 1024 * 1024) if catalog_mb > 0 else 0
 
@@ -2214,7 +2221,12 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
     cumulative_bytes = 0
     effective_total_bytes = known_total_bytes
 
-    def _emit_progress(done_bytes: int, total_bytes: int, pct_override: Optional[int] = None) -> None:
+    def _emit_progress(
+        done_bytes: int,
+        total_bytes: int,
+        pct_override: Optional[int] = None,
+        status_override: Optional[str] = None,
+    ) -> None:
         tot = max(done_bytes, total_bytes)
         if pct_override is not None:
             pct = pct_override
@@ -2234,7 +2246,7 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
                 "bytesDownloaded": done_bytes,
                 "totalBytes": tot,
                 "percent": pct,
-                "status": f"{mb_done:.1f} / {mb_tot:.1f} MB",
+                "status": status_override or f"{mb_done:.1f} / {mb_tot:.1f} MB",
             })
         except Exception:
             pass
@@ -2247,6 +2259,14 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
 
     def _is_skipped_weight_entry(fe: Dict[str, Any]) -> bool:
         ft = str(fe.get("type") or "")
+        if not is_arm64_npu_host and fe.get("arm64_npu"):
+            return True
+        if has_arm64_npu_entry:
+            if fe.get("fallback_weight"):
+                return True
+            if not fe.get("arm64_npu") and ft.startswith("weights_onnx") and primary_weight_ok:
+                return True
+            return False
         if prefer_cuda_pt:
             return ft.startswith("weights_onnx") and primary_weight_ok
         return bool(fe.get("fallback_weight")) and primary_weight_ok
@@ -2257,7 +2277,9 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
         if _is_skipped_weight_entry(f_entry):
             continue
         is_selected_weight = (
-            (ftype == "weights_pt") if prefer_cuda_pt else ftype.startswith("weights_onnx")
+            bool(f_entry.get("arm64_npu"))
+            if has_arm64_npu_entry
+            else ((ftype == "weights_pt") if prefer_cuda_pt else ftype.startswith("weights_onnx"))
         )
         primary_url = f_entry.get("url", "")
         fallback_url = f_entry.get("fallback_url", "")
@@ -2392,13 +2414,31 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
             return resp
 
     final_total = max(cumulative_bytes, effective_total_bytes)
-    _emit_progress(final_total, final_total, pct_override=100)
 
     _record_installed_model_version(model_id, str(target_model.get("version") or ""))
     _invalidate_update_status_cache()
 
     registry = get_registry()
     registry.discover_classifiers(force=True)
+
+    # On Native Windows ARM64, pre-compile the one-time QNN HTP context binary during install
+    if is_arm64_npu_host and has_arm64_npu_entry and primary_weight_ok:
+        _emit_progress(
+            final_total,
+            final_total,
+            pct_override=99,
+            status_override="Optimizing for Hexagon NPU (one-time)...",
+        )
+        try:
+            clf = registry.get_classifier(model_id)
+            if clf is not None:
+                ok_warm, warm_err = clf.load_model()
+                log(f"[Downloader] ARM64 QNN precompile for '{model_id}': ok={ok_warm}, err={warm_err}")
+                clf.unload_model()
+        except Exception as qnn_exc:
+            log(f"[Downloader] ARM64 QNN precompile skipped/fallback for '{model_id}': {qnn_exc}")
+
+    _emit_progress(final_total, final_total, pct_override=100)
     available = registry.list_available_details()
 
     resp = {
@@ -2521,6 +2561,11 @@ def uninstall_official_model(model_id: str, request_id: Optional[str] = None) ->
                 dest_path.unlink()
                 removed_files.append(norm_rp)
                 log(f"[Uninstaller] Deleted weight file {dest_path}")
+                if dest_path.suffix.lower() == ".onnx":
+                    qcache_dir = dest_path.parent / ".qnn_cache"
+                    if qcache_dir.is_dir():
+                        for qf in qcache_dir.glob(f"{dest_path.stem}_*_qnn_ctx.onnx"):
+                            qf.unlink(missing_ok=True)
                 break
             except PermissionError as exc:
                 if attempt == 0:
@@ -2643,6 +2688,8 @@ def _compare_classifiers_with_release(
         if mid not in installed_ids:
             continue
         files_list = m.get("files") or []
+        is_arm64_npu_host = BaseClassifier.is_native_windows_arm64()
+        has_arm64_npu_entry = is_arm64_npu_host and any(bool(fe.get("arm64_npu")) for fe in files_list)
         has_fallback_weight = any(
             fe.get("fallback_weight")
             and (_resolve_safe_repo_path(str(fe.get("relative_path") or "")) or Path("")).is_file()
@@ -2650,6 +2697,10 @@ def _compare_classifiers_with_release(
         )
         changed_files: List[str] = []
         for f_entry in files_list:
+            if not is_arm64_npu_host and f_entry.get("arm64_npu"):
+                continue
+            if has_arm64_npu_entry and (f_entry.get("fallback_weight") or (not f_entry.get("arm64_npu") and str(f_entry.get("type") or "").startswith("weights_onnx"))):
+                continue
             rel_path = str(f_entry.get("relative_path") or "")
             if not rel_path:
                 continue

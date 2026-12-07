@@ -1033,7 +1033,9 @@ function handleDownloadProgressEvent(progress) {
   if (pct) pct.textContent = `${percent}%`;
 
   if (label) {
-    if (mbTotal > 0) {
+    if (progress.status && !/^\s*[\d.]+\s*\/\s*[\d.]+\s*MB\s*$/i.test(progress.status)) {
+      label.textContent = progress.status;
+    } else if (mbTotal > 0) {
       label.textContent = `${mbDone.toFixed(1)} / ${mbTotal.toFixed(1)} MB`;
     } else if (progress.status) {
       label.textContent = progress.status;

@@ -125,7 +125,7 @@
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF0055",
-      "size_mb": 137.9,
+      "size_mb": 116.2,
       "architecture": "Quad-Stream 24-Ch FFT + ForensicNeXt + Intrinsic Structural Grouping + AFPL Loss",
       "tagline": "Calibrated Anti-False-Positive AI Detector",
       "description": "FvF Heimdall 4.2 (v4.2.0, Epoch 12) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and community misclassification reports. Achieves 98.79% AUC, 95.59% balanced accuracy, and 2.56% FPR on the 3,929-image unseen pro-photo holdout @ 75% threshold. Runs INT8 ONNX-first with automatic PyTorch fallback.",
@@ -164,7 +164,7 @@
           "fallback_weight": true
         }
       ],
-      "download_size": "138 MB",
+      "download_size": "116 MB",
       "ram_size": "1.2 GB VRAM / RAM"
     },
     {

@@ -662,7 +662,7 @@ class BaseClassifier(ABC):
         """Keep Qualcomm Snapdragon on CPU emulation and avoid DirectML INT8 GPU/CPU ping-pong stalls."""
         filtered = list(providers or [])
         if BaseClassifier.is_snapdragon_system():
-            filtered = [p for p in filtered if p != "QNNExecutionProvider"]
+            filtered = [p for p in filtered if p not in ("QNNExecutionProvider", "DmlExecutionProvider")]
         if "int8" in Path(onnx_path).stem.lower():
             filtered = [p for p in filtered if p != "DmlExecutionProvider"]
         return filtered or ["CPUExecutionProvider"]

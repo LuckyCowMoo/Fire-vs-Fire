@@ -188,33 +188,16 @@ def export_heimdall_04_b_onnx(classifiers_dir: Optional[Path] = None) -> bool:
     print(f"[Export] Exported FP32 ONNX in {time.time() - t0:.2f}s ({fp32_path.stat().st_size / (1024 * 1024):.1f} MB)")
 
     t1 = time.time()
-    quantized_ok = False
-    try:
-        from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
-
-        q = MatMulNBitsQuantizer(
-            model=onnx.load(str(fp32_path)),
-            bits=8,
-            block_size=64,
-            is_symmetric=True,
-            accuracy_level=4,
-        )
-        q.process()
-        q.model.save_model_to_file(str(int8_path))
-        quantized_ok = True
-        print("[Quantize] Used MatMulNBitsQuantizer (8-bit block quantization)")
-    except Exception as q_exc:
-        print(f"[Quantize] MatMulNBitsQuantizer unavailable ({q_exc}); using dynamic INT8 MatMul/Gemm quantization")
-        quantize_dynamic(
-            model_input=str(fp32_path),
-            model_output=str(int8_path),
-            weight_type=QuantType.QUInt8,
-            per_channel=True,
-            reduce_range=False,
-            op_types_to_quantize=["MatMul", "Gemm"],
-        )
-        quantized_ok = True
-    if not quantized_ok or not int8_path.is_file():
+    quantize_dynamic(
+        model_input=str(fp32_path),
+        model_output=str(int8_path),
+        weight_type=QuantType.QUInt8,
+        per_channel=True,
+        reduce_range=False,
+        op_types_to_quantize=["MatMul", "Gemm"],
+    )
+    print("[Quantize] Used dynamic INT8 MatMul/Gemm quantization (MatMulInteger)")
+    if not int8_path.is_file():
         print("[ERROR] Quantization did not produce output file.")
         return False
     int8_data_sidecar = Path(str(int8_path) + ".data")

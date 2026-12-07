@@ -1,5 +1,5 @@
 {
-  "manifest_version": 3,
+  "manifest_version": 2,
   "name": "Fire Vs Fire",
   "description": "Universal, local, forensic, generative AI blocker.",
   "version": "0.1.8",
@@ -9,10 +9,8 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; frame-src 'self' https://ko-fi.com;"
-  },
-  "action": {
+  "content_security_policy": "script-src 'self'; object-src 'self'; frame-src 'self' https://ko-fi.com;",
+  "browser_action": {
     "default_title": "Open Options",
     "default_popup": "options/options.html",
     "default_icon": {
@@ -23,42 +21,35 @@
     }
   },
   "web_accessible_resources": [
-    {
-      "resources": [
-        "icons/icon.svg",
-        "icons/icon-loading.svg",
-        "icons/icon-16.png",
-        "icons/icon-32.png",
-        "icons/icon-48.png",
-        "icons/icon-128.png",
-        "icons/icon-loading-16.png",
-        "icons/icon-loading-32.png",
-        "icons/icon-loading-48.png",
-        "icons/icon-loading-128.png",
-        "options/preview-fire.jpg",
-        "docs/index.html",
-        "docs/feed.html",
-        "docs/bellows.html",
-        "docs/gallery.html",
-        "docs/official_models.json",
-        "docs/assets/*"
-      ],
-      "matches": ["<all_urls>"]
-    }
+    "icons/icon.svg",
+    "icons/icon-loading.svg",
+    "icons/icon-16.png",
+    "icons/icon-32.png",
+    "icons/icon-48.png",
+    "icons/icon-128.png",
+    "icons/icon-loading-16.png",
+    "icons/icon-loading-32.png",
+    "icons/icon-loading-48.png",
+    "icons/icon-loading-128.png",
+    "options/preview-fire.jpg",
+    "docs/index.html",
+    "docs/feed.html",
+    "docs/bellows.html",
+    "docs/gallery.html",
+    "docs/official_models.json",
+    "docs/assets/*"
   ],
   "background": {
-    "service_worker": "background/background.js",
-    "scripts": ["background/background.js"]
+    "scripts": ["background/background.js"],
+    "persistent": true
   },
   "permissions": [
+    "<all_urls>",
     "storage",
     "tabs",
     "activeTab",
     "contextMenus",
     "nativeMessaging"
-  ],
-  "host_permissions": [
-    "<all_urls>"
   ],
   "content_scripts": [
     {

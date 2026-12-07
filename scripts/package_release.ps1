@@ -111,12 +111,36 @@ New-PosixZip -SourceDir $extTemp -DestinationZip $extZip
 Copy-Item -Path $extZip -Destination $extZipVersioned -Force
 
 # Build Chrome Web Store / Microsoft Edge Add-ons compliant MV3 package
-# (strips Firefox-only `background.scripts` and `browser_specific_settings`)
+# (converts Firefox MV2 manifest to Chromium MV3 service_worker + host_permissions)
 $chromiumManifestPath = Join-Path $extTemp "manifest.json"
 $chromiumManifest = Get-Content -Path $chromiumManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$chromiumManifest.manifest_version = 3
+if ($chromiumManifest.content_security_policy -is [string]) {
+    $cspStr = $chromiumManifest.content_security_policy
+    $chromiumManifest.content_security_policy = [PSCustomObject]@{
+        extension_pages = $cspStr
+    }
+}
+if ($chromiumManifest.PSObject.Properties.Name -contains 'browser_action') {
+    $baVal = $chromiumManifest.browser_action
+    $chromiumManifest.PSObject.Properties.Remove('browser_action')
+    $chromiumManifest | Add-Member -NotePropertyName 'action' -NotePropertyValue $baVal -Force
+}
+if ($chromiumManifest.web_accessible_resources -is [System.Collections.IEnumerable] -and $chromiumManifest.web_accessible_resources.Count -gt 0 -and ($chromiumManifest.web_accessible_resources[0] -is [string])) {
+    $warList = @($chromiumManifest.web_accessible_resources)
+    $chromiumManifest.web_accessible_resources = @(
+        [PSCustomObject]@{
+            resources = $warList
+            matches   = @("<all_urls>")
+        }
+    )
+}
 $chromiumManifest.background = [PSCustomObject]@{
     service_worker = "background/background.js"
 }
+$mv3Perms = @($chromiumManifest.permissions | Where-Object { $_ -ne '<all_urls>' })
+$chromiumManifest.permissions = $mv3Perms
+$chromiumManifest | Add-Member -NotePropertyName 'host_permissions' -NotePropertyValue @('<all_urls>') -Force
 if ($chromiumManifest.PSObject.Properties.Name -contains 'browser_specific_settings') {
     $chromiumManifest.PSObject.Properties.Remove('browser_specific_settings')
 }

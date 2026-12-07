@@ -1980,6 +1980,16 @@ def _evaluate_model_disk_status(model: Dict[str, Any]) -> Tuple[bool, Optional[s
                 has_fallback_weight = True
                 break
 
+    has_arm64_npu_weight = False
+    if BaseClassifier.is_native_windows_arm64():
+        for f_entry in files:
+            if f_entry.get("arm64_npu"):
+                rel_path = f_entry.get("relative_path", "")
+                safe_path = _resolve_safe_repo_path(rel_path)
+                if safe_path is not None and safe_path.exists() and safe_path.stat().st_size > 0:
+                    has_arm64_npu_weight = True
+                    break
+
     for f_entry in files:
         if not f_entry.get("required", True):
             continue
@@ -1988,7 +1998,7 @@ def _evaluate_model_disk_status(model: Dict[str, Any]) -> Tuple[bool, Optional[s
         safe_path = _resolve_safe_repo_path(rel_path)
         exists = safe_path is not None and safe_path.exists() and safe_path.stat().st_size > 0
         if not exists:
-            if is_weight and has_fallback_weight and str(f_entry.get("type") or "").startswith("weights_onnx"):
+            if is_weight and (has_fallback_weight or has_arm64_npu_weight) and str(f_entry.get("type") or "").startswith("weights_onnx"):
                 continue
             return False, None
 

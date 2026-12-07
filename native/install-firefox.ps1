@@ -289,6 +289,16 @@ function Ensure-Venv {
   if ($recreate) {
     if (Test-Path $VenvPath) {
       Write-Host "Recreating Python virtual environment at: $VenvPath"
+      try {
+        $normVenv = [System.IO.Path]::GetFullPath($VenvPath).TrimEnd('\')
+        Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object {
+          ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($normVenv, [System.StringComparison]::OrdinalIgnoreCase)) -or
+          ($_.CommandLine -and $_.CommandLine.IndexOf($normVenv, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+        } | ForEach-Object {
+          Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Milliseconds 300
+      } catch {}
       Remove-Item -Recurse -Force $VenvPath -ErrorAction SilentlyContinue
       if (Test-Path $VenvPath) {
         throw "Could not remove existing virtual environment at $VenvPath (close Firefox/Chrome if open, then retry)."

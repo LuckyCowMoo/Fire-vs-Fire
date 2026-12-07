@@ -23,6 +23,7 @@ import sys
 import json
 import copy
 import heapq
+import math
 import time
 import hashlib
 import threading
@@ -2236,6 +2237,7 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
         total_bytes: int,
         pct_override: Optional[int] = None,
         status_override: Optional[str] = None,
+        phase: Optional[str] = None,
     ) -> None:
         tot = max(done_bytes, total_bytes)
         if pct_override is not None:
@@ -2247,17 +2249,20 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
         pct = max(0, min(100, pct))
         mb_done = done_bytes / (1024 * 1024)
         mb_tot = tot / (1024 * 1024)
+        payload: Dict[str, Any] = {
+            "version": 2,
+            "type": "downloadProgress",
+            "requestId": request_id,
+            "modelId": model_id,
+            "bytesDownloaded": done_bytes,
+            "totalBytes": tot,
+            "percent": pct,
+            "status": status_override or f"{mb_done:.1f} / {mb_tot:.1f} MB",
+        }
+        if phase:
+            payload["phase"] = phase
         try:
-            send_message({
-                "version": 2,
-                "type": "downloadProgress",
-                "requestId": request_id,
-                "modelId": model_id,
-                "bytesDownloaded": done_bytes,
-                "totalBytes": tot,
-                "percent": pct,
-                "status": status_override or f"{mb_done:.1f} / {mb_tot:.1f} MB",
-            })
+            send_message(payload)
         except Exception:
             pass
 
@@ -2433,20 +2438,72 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
 
     # On Native Windows ARM64, pre-compile the one-time QNN HTP context binary during install
     if is_arm64_npu_host and has_arm64_npu_entry and primary_weight_ok:
-        _emit_progress(
-            final_total,
-            final_total,
-            pct_override=99,
-            status_override="Optimizing for Hexagon NPU (one-time)...",
-        )
         try:
+            npu_mb = 0.0
+            for fe in arm64_npu_entries:
+                sp = _resolve_safe_repo_path(str(fe.get("relative_path") or ""))
+                if sp is not None and sp.is_file():
+                    npu_mb += sp.stat().st_size / (1024 * 1024)
+            if npu_mb <= 0.0:
+                npu_mb = catalog_mb or 101.3
+            core_scale = max(0.85, min(1.8, 12.0 / max(1, os.cpu_count() or 12)))
+            est_secs = max(15.0, round(npu_mb * 1.60 * core_scale))
+
+            def _fmt_mmss(sec: float) -> str:
+                total_s = max(0, int(round(sec)))
+                return f"{total_s // 60}:{total_s % 60:02d}"
+
+            est_str = _fmt_mmss(est_secs)
+            _emit_progress(
+                final_total,
+                final_total,
+                pct_override=0,
+                status_override=f"Optimizing for Hexagon NPU (0:00 / ~{est_str})",
+                phase="optimizing",
+            )
+
             memory_manager.unload_classifier(model_id)
             registry.unload_classifier(model_id)
             clf = registry.get_classifier(model_id, lazy_load=False)
             if clf is not None:
-                ok_warm, warm_err = clf.load_model()
-                log(f"[Downloader] ARM64 QNN precompile for '{model_id}': ok={ok_warm}, err={warm_err}")
-                clf.unload_model()
+                compile_done = threading.Event()
+                compile_res: Dict[str, Any] = {"ok": False, "err": None}
+
+                def _compile_worker() -> None:
+                    try:
+                        ok_warm, warm_err = clf.load_model()
+                        compile_res["ok"] = ok_warm
+                        compile_res["err"] = warm_err
+                    except Exception as exc:
+                        compile_res["err"] = str(exc)
+                    finally:
+                        try:
+                            clf.unload_model()
+                        except Exception:
+                            pass
+                        compile_done.set()
+
+                t_compile = threading.Thread(target=_compile_worker, daemon=True)
+                start_ts = time.monotonic()
+                t_compile.start()
+                while not compile_done.wait(timeout=1.0):
+                    elapsed = time.monotonic() - start_ts
+                    if elapsed <= est_secs:
+                        pct_opt = min(90, max(1, int((elapsed / est_secs) * 90.0)))
+                    else:
+                        over_frac = 1.0 - math.exp(-(elapsed - est_secs) / max(30.0, est_secs * 0.45))
+                        pct_opt = min(98, 90 + int(over_frac * 8.0))
+                    _emit_progress(
+                        final_total,
+                        final_total,
+                        pct_override=pct_opt,
+                        status_override=f"Optimizing for Hexagon NPU ({_fmt_mmss(elapsed)} / ~{est_str})",
+                        phase="optimizing",
+                    )
+                log(
+                    f"[Downloader] ARM64 QNN precompile for '{model_id}': "
+                    f"ok={compile_res['ok']}, err={compile_res['err']} ({time.monotonic() - start_ts:.1f}s)"
+                )
         except Exception as qnn_exc:
             log(f"[Downloader] ARM64 QNN precompile skipped/fallback for '{model_id}': {qnn_exc}")
 

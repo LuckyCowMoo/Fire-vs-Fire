@@ -1029,7 +1029,10 @@ function handleDownloadProgressEvent(progress) {
     if (mbTotal > 0 && mbDone < mbTotal) mbDone = mbTotal;
   }
 
-  if (fill) fill.style.width = `${percent}%`;
+  if (fill) {
+    fill.style.width = `${percent}%`;
+    fill.classList.toggle('is-optimizing', progress.phase === 'optimizing');
+  }
   if (pct) pct.textContent = `${percent}%`;
 
   if (label) {
@@ -1094,7 +1097,10 @@ async function downloadSingleModel(modelId, { forceDownload = false } = {}) {
           delete target.update_reason;
         }
       }
-      if (fill) fill.style.width = '100%';
+      if (fill) {
+        fill.classList.remove('is-optimizing');
+        fill.style.width = '100%';
+      }
       if (pct) pct.textContent = '100%';
       if (label) label.textContent = 'Installed & Ready';
 
@@ -1112,7 +1118,10 @@ async function downloadSingleModel(modelId, { forceDownload = false } = {}) {
     } else {
       const errMsg = res?.error || 'Download failed';
       console.error(`[Download Error for ${modelId}]`, errMsg);
-      if (fill) fill.style.width = '0%';
+      if (fill) {
+        fill.classList.remove('is-optimizing');
+        fill.style.width = '0%';
+      }
       if (pct) pct.textContent = '';
       if (label) label.textContent = `Failed: ${errMsg}`;
       setTimeout(() => {

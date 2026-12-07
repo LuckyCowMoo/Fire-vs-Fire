@@ -2430,7 +2430,9 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
             status_override="Optimizing for Hexagon NPU (one-time)...",
         )
         try:
-            clf = registry.get_classifier(model_id)
+            memory_manager.unload_classifier(model_id)
+            registry.unload_classifier(model_id)
+            clf = registry.get_classifier(model_id, lazy_load=False)
             if clf is not None:
                 ok_warm, warm_err = clf.load_model()
                 log(f"[Downloader] ARM64 QNN precompile for '{model_id}': ok={ok_warm}, err={warm_err}")

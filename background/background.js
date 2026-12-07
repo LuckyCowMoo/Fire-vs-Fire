@@ -694,25 +694,102 @@ async function blobToDataUrl(blob) {
 
 const MAX_CONCURRENT_IMAGE_FETCHES = 6;
 let activeImageFetchCount = 0;
+let imageFetchSeq = 0;
 const imageFetchWaitQueue = [];
+const hoveredItemByTab = new Map(); // tabId -> { pageId, itemId }
+const boostedItemsByTab = new Map(); // tabId -> Set<itemId>
 
-function runWithImageFetchSlot(fn) {
+function isTabCurrentlyActive(tabId, windowId) {
+  if (tabId == null) return true;
+  if (windowId != null && lastSyncedActiveTabByWindow.has(windowId)) {
+    return lastSyncedActiveTabByWindow.get(windowId) === tabId;
+  }
+  if (lastSyncedGlobalTabKey) {
+    return lastSyncedGlobalTabKey.endsWith(`:${tabId}`);
+  }
+  return true;
+}
+
+function computeImageFetchPriority(meta) {
+  if (!meta) return 2;
+  const active = isTabCurrentlyActive(meta.tabId, meta.windowId);
+  if (!active) return 3;
+  if (meta.tabId != null) {
+    const hover = hoveredItemByTab.get(meta.tabId);
+    if (hover && hover.itemId && hover.itemId === meta.itemId && (!hover.pageId || !meta.pageId || hover.pageId === meta.pageId)) {
+      return 0;
+    }
+    const boosted = boostedItemsByTab.get(meta.tabId);
+    if (meta.inViewport || (boosted && boosted.has(meta.itemId))) {
+      return 1;
+    }
+  } else if (meta.inViewport) {
+    return 1;
+  }
+  return 2;
+}
+
+function dropPendingImageFetches({ tabId = null, pageId = null, itemIds = null } = {}) {
+  const idSet = Array.isArray(itemIds) && itemIds.length > 0 ? new Set(itemIds) : null;
+  for (let i = imageFetchWaitQueue.length - 1; i >= 0; i--) {
+    const entry = imageFetchWaitQueue[i];
+    const meta = entry && entry.meta;
+    if (!meta) continue;
+    const matchPage = Boolean(pageId && meta.pageId === pageId);
+    const matchTab = Boolean(tabId != null && meta.tabId === tabId && !pageId);
+    if (!matchPage && !matchTab) continue;
+    if (idSet && !idSet.has(meta.itemId)) continue;
+    imageFetchWaitQueue.splice(i, 1);
+    try { entry.cancelTask(); } catch (_) {}
+  }
+  if (tabId != null && !idSet && !pageId) {
+    hoveredItemByTab.delete(tabId);
+    boostedItemsByTab.delete(tabId);
+  }
+}
+
+function popNextImageFetchEntry() {
+  if (imageFetchWaitQueue.length === 0) return null;
+  let bestIdx = 0;
+  let bestPrio = computeImageFetchPriority(imageFetchWaitQueue[0].meta);
+  let bestSeq = imageFetchWaitQueue[0].seq;
+  for (let i = 1; i < imageFetchWaitQueue.length; i++) {
+    const candidate = imageFetchWaitQueue[i];
+    const prio = computeImageFetchPriority(candidate.meta);
+    if (prio < bestPrio || (prio === bestPrio && candidate.seq < bestSeq)) {
+      bestIdx = i;
+      bestPrio = prio;
+      bestSeq = candidate.seq;
+    }
+  }
+  const [chosen] = imageFetchWaitQueue.splice(bestIdx, 1);
+  return chosen || null;
+}
+
+function runWithImageFetchSlot(fn, meta = null) {
   return new Promise((resolve, reject) => {
     const startTask = () => {
+      if (meta && meta.cancelScopeKey && meta.itemId && wasItemSupersededSince(meta.cancelScopeKey, meta.itemId, meta.requestStartedAt || 0)) {
+        resolve(null);
+        const next = popNextImageFetchEntry();
+        if (next) next.startTask();
+        return;
+      }
       activeImageFetchCount += 1;
       Promise.resolve()
         .then(fn)
         .then(resolve, reject)
         .finally(() => {
           activeImageFetchCount = Math.max(0, activeImageFetchCount - 1);
-          const next = imageFetchWaitQueue.shift();
-          if (next) next();
+          const next = popNextImageFetchEntry();
+          if (next) next.startTask();
         });
     };
+    const cancelTask = () => resolve(null);
     if (activeImageFetchCount < MAX_CONCURRENT_IMAGE_FETCHES) {
       startTask();
     } else {
-      imageFetchWaitQueue.push(startTask);
+      imageFetchWaitQueue.push({ startTask, cancelTask, meta, seq: ++imageFetchSeq });
     }
   });
 }
@@ -722,7 +799,7 @@ function runWithImageFetchSlot(fn) {
  * host permissions bypass page CORS restrictions) and downscales/compresses it to
  * a compact JPEG data URL so the Native Host never needs internet access.
  */
-async function fetchCrossOriginImageAsBase64(imageUrl, maxDim = 768, quality = 1.0, timeoutMs = 8000) {
+async function fetchCrossOriginImageAsBase64(imageUrl, maxDim = 768, quality = 1.0, timeoutMs = 8000, priorityMeta = null) {
   if (!imageUrl || typeof imageUrl !== 'string') return null;
   if (imageUrl.startsWith('data:')) return imageUrl;
   if (!imageUrl.startsWith('http://') && !imageUrl.startsWith('https://')) return null;
@@ -819,7 +896,7 @@ async function fetchCrossOriginImageAsBase64(imageUrl, maxDim = 768, quality = 1
       console.warn('[Background] CORS image fetch fallback failed for:', imageUrl.substring(0, 80), err?.message || err);
       return null;
     }
-  });
+  }, priorityMeta);
 }
 
 // ============================================================================
@@ -881,14 +958,15 @@ async function handleClassifySingleItem(message, sender) {
     const candidateUrl = message.src || message.url || itemId;
     const quality = typeof message.captureQuality === 'number' ? message.captureQuality : 1.0;
     const primaryTimeout = message.isInvestigatorUpgrade ? 4500 : 8000;
-    let fetchedDataUrl = await fetchCrossOriginImageAsBase64(candidateUrl, 768, quality, primaryTimeout);
+    const fetchMeta = { tabId, windowId, pageId, itemId, inViewport, cancelScopeKey, requestStartedAt };
+    let fetchedDataUrl = await fetchCrossOriginImageAsBase64(candidateUrl, 768, quality, primaryTimeout, fetchMeta);
 
     // If an Investigator high-res URL 404s or times out, fall back to original thumbnail seamlessly
     if (!fetchedDataUrl && message.isInvestigatorUpgrade) {
       if (message.fallbackData && typeof message.fallbackData === 'string' && message.fallbackData.startsWith('data:')) {
         fetchedDataUrl = message.fallbackData;
       } else if (message.fallbackSrc && message.fallbackSrc !== candidateUrl) {
-        fetchedDataUrl = await fetchCrossOriginImageAsBase64(message.fallbackSrc, 768, quality, 8000);
+        fetchedDataUrl = await fetchCrossOriginImageAsBase64(message.fallbackSrc, 768, quality, 8000, fetchMeta);
       }
     }
 
@@ -998,6 +1076,7 @@ if (ext.tabs) {
         tabDelayedScanTimers.delete(tabId);
       }
       tabLastUrl.delete(tabId);
+      dropPendingImageFetches({ tabId });
       sendToNativeFireAndForget({
         version: 2,
         type: 'dropContext',
@@ -1573,6 +1652,17 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'BOOST_ITEMS') {
     const tabId = sender && sender.tab ? sender.tab.id : (message.tabId ?? null);
     const windowId = sender && sender.tab ? sender.tab.windowId : (message.windowId ?? null);
+    const itemIds = Array.isArray(message.itemIds) ? message.itemIds : [];
+    if (tabId != null && itemIds.length > 0) {
+      let set = boostedItemsByTab.get(tabId);
+      if (!set) {
+        set = new Set();
+        boostedItemsByTab.set(tabId, set);
+      }
+      for (const id of itemIds) {
+        if (id) set.add(id);
+      }
+    }
     sendToNativeFireAndForget({
       version: 2,
       type: 'boostItems',
@@ -1580,7 +1670,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       windowId,
       tabId,
       pageId: message.pageId || null,
-      itemIds: Array.isArray(message.itemIds) ? message.itemIds : [],
+      itemIds,
       timestamp: Date.now()
     });
     sendResponse({ ok: true });
@@ -1591,6 +1681,13 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'HOVER_ITEM') {
     const tabId = sender && sender.tab ? sender.tab.id : (message.tabId ?? null);
     const windowId = sender && sender.tab ? sender.tab.windowId : (message.windowId ?? null);
+    if (tabId != null) {
+      if (message.itemId) {
+        hoveredItemByTab.set(tabId, { pageId: message.pageId || null, itemId: message.itemId });
+      } else {
+        hoveredItemByTab.delete(tabId);
+      }
+    }
     sendToNativeFireAndForget({
       version: 2,
       type: 'hoverItem',
@@ -1612,6 +1709,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       clearSupersededForPage(message.pageId);
     }
     const tabId = sender && sender.tab ? sender.tab.id : (message.tabId ?? null);
+    dropPendingImageFetches({ tabId, pageId: message.pageId || null });
     sendToNativeFireAndForget({
       version: 2,
       type: 'dropContext',
@@ -1632,6 +1730,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const itemIds = Array.isArray(message.itemIds) ? message.itemIds.filter(Boolean) : [];
     if (itemIds.length > 0) {
       markSupersededItems(cancelScopeKey, itemIds);
+      dropPendingImageFetches({ tabId, pageId, itemIds });
       sendToNativeFireAndForget({
         version: 2,
         type: 'cancelItems',

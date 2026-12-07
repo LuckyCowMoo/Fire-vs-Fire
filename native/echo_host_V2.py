@@ -314,7 +314,7 @@ class PriorityClassificationEngine:
         tab_id = sub.get("tabId")
         win_id = sub.get("windowId")
         page_id = sub.get("pageId")
-        item_id = sub.get("itemId")
+        item_id = sub.get("itemId") or sub.get("id")
         in_viewport = bool(sub.get("inViewport", False))
 
         ctx = self._source_context.get(source_id)
@@ -385,14 +385,28 @@ class PriorityClassificationEngine:
     def _ingest_loop(self) -> None:
         log("[IngestWorker] Priority item ingestion thread started")
         while self._running:
-            item_msg: Optional[Dict[str, Any]] = None
             with self._ingest_cond:
                 while self._running and not self._ingest_heap:
                     self._ingest_cond.wait(timeout=15.0)
                 if not self._running:
                     break
-                if self._ingest_heap:
-                    _, _, item_msg = heapq.heappop(self._ingest_heap)
+            item_msg: Optional[Dict[str, Any]] = None
+            # Acquire _cond before _ingest_lock to preserve global lock ordering
+            with self._cond:
+                with self._ingest_lock:
+                    if self._ingest_heap:
+                        best_idx = 0
+                        best_key = (
+                            self._compute_subscriber_priority(self._ingest_heap[0][2]),
+                            self._ingest_heap[0][1],
+                        )
+                        for idx in range(1, len(self._ingest_heap)):
+                            cand = self._ingest_heap[idx]
+                            cand_key = (self._compute_subscriber_priority(cand[2]), cand[1])
+                            if cand_key < best_key:
+                                best_idx = idx
+                                best_key = cand_key
+                        item_msg = self._ingest_heap.pop(best_idx)[2]
             if item_msg is None:
                 continue
             try:

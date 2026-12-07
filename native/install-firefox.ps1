@@ -36,7 +36,8 @@ function Test-PythonExecutable {
   if ($parts.Count -lt 4) { return $null }
   $maj = 0; $min = 0
   if (-not [int]::TryParse($parts[0], [ref]$maj) -or -not [int]::TryParse($parts[1], [ref]$min)) { return $null }
-  if ($maj -ne 3 -or $min -lt 10) { return $null }
+  $minRequired = if ($RequireArm64) { 12 } else { 10 }
+  if ($maj -ne 3 -or $min -lt $minRequired) { return $null }
   $mach = $parts[3].Trim().ToUpperInvariant()
   if ($RequireArm64 -and $mach -notmatch 'ARM64|AARCH64') { return $null }
   return $parts[2].Trim()
@@ -120,13 +121,20 @@ function Resolve-PythonPath {
     if ($validLocal) { return $validLocal }
   }
 
-  # 2. Check existing system Python 3.10+ via py launcher
+  # 2. Check existing system Python (3.12+ on ARM64, 3.10+ on x64) via py launcher & standard install dirs
+  if ($isArm64 -and $env:LOCALAPPDATA) {
+    foreach ($armDir in @('Python312-arm64', 'Python313-arm64')) {
+      $directArm = Join-Path $env:LOCALAPPDATA "Programs\Python\$armDir\python.exe"
+      $validArm = Test-PythonExecutable -Candidate $directArm -RequireArm64:$true
+      if ($validArm) { return $validArm }
+    }
+  }
   try {
     $pyLauncher = (Get-Command py -ErrorAction Stop).Source
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-      $verFlags = if ($isArm64) { @('-3.12', '-3.13', '-3.11', '-3.10', '-3') } else { @('-3.11', '-3.12', '-3.10', '-3') }
+      $verFlags = if ($isArm64) { @('-3.12-arm64', '-3.13-arm64', '-3.12', '-3.13') } else { @('-3.11', '-3.12', '-3.10', '-3') }
       foreach ($verFlag in $verFlags) {
         $resolved = & $pyLauncher $verFlag -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1
         if ($LASTEXITCODE -eq 0 -and $resolved) {
@@ -263,12 +271,28 @@ function Ensure-Venv {
     $recreate = $true
   } elseif (-not (Test-PythonExecutable -Candidate $venvPython -RequireArm64:$RequireArm64)) {
     $recreate = $true
+  } else {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      & $venvPython -m pip --version *> $null
+      if ($LASTEXITCODE -ne 0) {
+        & $venvPython -m ensurepip --upgrade *> $null
+        & $venvPython -m pip --version *> $null
+        if ($LASTEXITCODE -ne 0) { $recreate = $true }
+      }
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
   }
 
   if ($recreate) {
     if (Test-Path $VenvPath) {
       Write-Host "Recreating Python virtual environment at: $VenvPath"
       Remove-Item -Recurse -Force $VenvPath -ErrorAction SilentlyContinue
+      if (Test-Path $VenvPath) {
+        throw "Could not remove existing virtual environment at $VenvPath (close Firefox/Chrome if open, then retry)."
+      }
     } else {
       Write-Host "Creating virtual environment at: $VenvPath"
     }
@@ -277,6 +301,12 @@ function Ensure-Venv {
     try {
       & $BasePython -m venv $VenvPath
       $venvExit = $LASTEXITCODE
+      if ($venvExit -eq 0 -and (Test-Path $venvPython)) {
+        & $venvPython -m pip --version *> $null
+        if ($LASTEXITCODE -ne 0) {
+          & $venvPython -m ensurepip --upgrade
+        }
+      }
     } finally {
       $ErrorActionPreference = $prevEap
     }
@@ -447,7 +477,7 @@ try {
     )
     & $venvPython -m pip install --default-timeout=1000 @arm64Pkgs
     if ($LASTEXITCODE -ne 0) {
-      Write-Host "Warning: ARM64 pip install exited with code $LASTEXITCODE." -ForegroundColor Yellow
+      throw "ARM64 pip install exited with code $LASTEXITCODE."
     } else {
       Write-Host "Native ARM64 + Hexagon NPU dependencies configured." -ForegroundColor Green
     }

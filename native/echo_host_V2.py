@@ -2194,10 +2194,11 @@ def benchmark_classifier(
     registry = get_registry()
     registry.discover_classifiers(force=False)
 
+    details = registry.list_available_details(force_rescan=False)
     target_cid = model_id
-    if not registry.get_classifier_details(target_cid):
+    if not any(d.get("id") == target_cid and d.get("weights_ready") for d in details):
         norm_target = model_id.replace("_", "").lower()
-        for detail in registry.list_available_details(force_rescan=False):
+        for detail in details:
             cid = detail.get("id", "")
             if cid.replace("_", "").lower() == norm_target and detail.get("weights_ready"):
                 target_cid = cid

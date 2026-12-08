@@ -88,7 +88,7 @@
     for (let i = 0; i < parent.children.length; i++) {
       const sibling = parent.children[i];
       if (!sibling || sibling === ownChild || sibling === element) continue;
-      if (sibling.classList && (sibling.classList.contains('ai-badge') || sibling.classList.contains('fvf-crossfade-ghost'))) {
+      if (sibling.classList && (sibling.classList.contains('ai-badge') || sibling.classList.contains('ai-badge-dock') || sibling.classList.contains('fvf-crossfade-ghost'))) {
         continue;
       }
       let sibCs = null;
@@ -591,6 +591,14 @@
   }
 
   function setImageBadgeOpacity(element, opacity) {
+    const dockId = element?.dataset?.fvfBadgeDockId;
+    if (dockId) {
+      const dock = document.getElementById(dockId);
+      if (dock) {
+        dock.style.setProperty('opacity', opacity === '0' ? '0' : '0.94', 'important');
+        return;
+      }
+    }
     getImageBadgeIds(element).forEach((badgeId) => {
       const badge = badgeId ? document.getElementById(badgeId) : null;
       if (badge) {
@@ -643,11 +651,17 @@
       delete element.dataset.fvfOriginalInlineZIndex;
       delete element.dataset.fvfShowingReplacement;
     }
+    const dockId = element.dataset?.fvfBadgeDockId;
+    if (dockId) {
+      const dock = document.getElementById(dockId);
+      if (dock) dock.remove();
+    }
     getImageBadgeIds(element).forEach((badgeId) => {
       const badge = badgeId ? document.getElementById(badgeId) : null;
       if (badge) badge.remove();
     });
     if (element.dataset) {
+      delete element.dataset.fvfBadgeDockId;
       delete element.dataset.badgeIds;
       delete element.dataset.badgeId;
       delete element.dataset.fvfBadgeSig;
@@ -877,7 +891,14 @@
           color: cfg?.styles?.image?.borderColor || borderColor
         }))
       : [];
-    const badgeSig = showBadge ? JSON.stringify(badgeEntries) : '';
+    const cornerDockLayout = (showBadge && targetContainer)
+      ? resolveCornerDockLayout(element, targetContainer, badgeEntries, settings, borderColor)
+      : null;
+    const badgeSig = showBadge
+      ? JSON.stringify({ entries: badgeEntries, dock: cornerDockLayout })
+      : '';
+    const existingDockId = element.dataset?.fvfBadgeDockId || '';
+    const existingDock = existingDockId ? document.getElementById(existingDockId) : null;
     const existingBadgeIds = getImageBadgeIds(element);
     const existingBadges = existingBadgeIds
       .map((badgeId) => (badgeId ? document.getElementById(badgeId) : null))
@@ -887,14 +908,17 @@
       targetContainer &&
       element.dataset?.fvfBadgeSig === badgeSig &&
       existingBadges.length === badgeEntries.length &&
-      existingBadges.every((b) => b.isConnected && b.parentElement === targetContainer)
+      (!cornerDockLayout || (existingDock && existingDock.isConnected && existingDock.parentElement === targetContainer)) &&
+      (cornerDockLayout || existingBadges.every((b) => b.isConnected && b.parentElement === targetContainer))
     );
 
     if (badgeAlreadyCurrent) {
       setImageBadgeOpacity(element, badgeVisibleNow ? '1' : '0');
     } else {
+      if (existingDock) existingDock.remove();
       existingBadges.forEach((existingBadge) => existingBadge.remove());
       if (element.dataset) {
+        delete element.dataset.fvfBadgeDockId;
         delete element.dataset.badgeIds;
         delete element.dataset.badgeId;
         delete element.dataset.fvfBadgeSig;
@@ -906,19 +930,42 @@
         }
 
         const badgeIds = [];
-        badgeEntries.forEach((entry, index) => {
-          const badge = createImageBadgeElement(entry, index, borderColor);
-          badge.style.setProperty('opacity', badgeVisibleNow ? '1' : '0', 'important');
-
-          const bid = `ai-badge-${Math.random().toString(36).slice(2, 8)}`;
-          badge.id = bid;
-          badgeIds.push(bid);
-          targetContainer.appendChild(badge);
-
-          if (!badge.dataset.aiToggleAttached) {
-            badge.dataset.aiToggleAttached = 'true';
+        if (cornerDockLayout) {
+          const { dock, itemBadges } = createCornerDockedBadgeElement(
+            badgeEntries,
+            borderColor,
+            cornerDockLayout,
+            badgeVisibleNow
+          );
+          const dockId = `ai-badge-dock-${Math.random().toString(36).slice(2, 8)}`;
+          dock.id = dockId;
+          itemBadges.forEach((badge) => {
+            const bid = `ai-badge-${Math.random().toString(36).slice(2, 8)}`;
+            badge.id = bid;
+            badgeIds.push(bid);
+            if (!badge.dataset.aiToggleAttached) {
+              badge.dataset.aiToggleAttached = 'true';
+            }
+          });
+          targetContainer.appendChild(dock);
+          if (element.dataset) {
+            element.dataset.fvfBadgeDockId = dockId;
           }
-        });
+        } else {
+          badgeEntries.forEach((entry, index) => {
+            const badge = createImageBadgeElement(entry, index, borderColor);
+            badge.style.setProperty('opacity', badgeVisibleNow ? '1' : '0', 'important');
+
+            const bid = `ai-badge-${Math.random().toString(36).slice(2, 8)}`;
+            badge.id = bid;
+            badgeIds.push(bid);
+            targetContainer.appendChild(badge);
+
+            if (!badge.dataset.aiToggleAttached) {
+              badge.dataset.aiToggleAttached = 'true';
+            }
+          });
+        }
 
         if (badgeIds.length && element.dataset) {
           element.dataset.badgeIds = JSON.stringify(badgeIds);
@@ -1063,6 +1110,283 @@
     return availableClassifiers.find((model) => model && model.id === classifierId) || null;
   }
 
+  const transparentBgElementCache = new WeakMap();
+
+  function formatBadgeText(entry) {
+    const pct = entry.score * 100;
+    const pctText = (pct > 0 && pct < 1) ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
+    return `${entry.label} ${pctText}`;
+  }
+
+  function hasTransparentImageBackground(element) {
+    if (!element || !(element instanceof Element)) return false;
+    if (element.dataset && element.dataset.fvfTransparentBg === '1') return true;
+    if (resolveMirroredBackdrop(element)) return true;
+
+    try {
+      const cs = getComputedStyle(element);
+      const clipPath = cs.clipPath || '';
+      const maskImage = cs.maskImage || cs.webkitMaskImage || '';
+      if ((clipPath && clipPath !== 'none') || (maskImage && maskImage !== 'none')) {
+        return true;
+      }
+    } catch {}
+
+    const src = String(element.currentSrc || element.src || element.getAttribute?.('src') || '');
+    const lowerSrc = src.toLowerCase();
+    if (lowerSrc.startsWith('data:image/svg+xml') || /\.svg(\?|$|#)/.test(lowerSrc)) {
+      return true;
+    }
+    if (lowerSrc.startsWith('data:image/jpeg') || lowerSrc.startsWith('data:image/jpg') || /\.jpe?g(\?|$|#)/.test(lowerSrc)) {
+      return false;
+    }
+
+    if (element.tagName?.toLowerCase() === 'img' && element.complete && (element.naturalWidth || 0) > 0 && (element.naturalHeight || 0) > 0) {
+      const cached = transparentBgElementCache.get(element);
+      if (cached && cached.src === src) {
+        return cached.transparent;
+      }
+      try {
+        const size = 16;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.clearRect(0, 0, size, size);
+          ctx.drawImage(element, 0, 0, size, size);
+          const data = ctx.getImageData(0, 0, size, size).data;
+          canvas.width = 0;
+          canvas.height = 0;
+          let transparent = false;
+          for (let y = 0; y < size && !transparent; y += 1) {
+            for (let x = 0; x < size; x += 1) {
+              if (x === 0 || y === 0 || x === size - 1 || y === size - 1) {
+                if (data[(y * size + x) * 4 + 3] < 245) {
+                  transparent = true;
+                  break;
+                }
+              }
+            }
+          }
+          transparentBgElementCache.set(element, { src, transparent });
+          return transparent;
+        }
+      } catch {
+        transparentBgElementCache.set(element, { src, transparent: false });
+      }
+    }
+    return false;
+  }
+
+  function parseTopRightRadiusPx(el, boxWidth, boxHeight) {
+    if (!el || !(el instanceof Element)) return 0;
+    try {
+      const raw = String(getComputedStyle(el).borderTopRightRadius || '').trim();
+      if (!raw || raw === '0' || raw === '0px') return 0;
+      const firstToken = raw.split(/\s+/)[0];
+      if (firstToken.endsWith('%')) {
+        const pct = parseFloat(firstToken);
+        if (!Number.isFinite(pct) || pct <= 0) return 0;
+        return Math.round((Math.min(boxWidth, boxHeight) * pct) / 100);
+      }
+      const px = parseFloat(firstToken);
+      return Number.isFinite(px) && px > 0 ? Math.round(px) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function getEffectiveTopRightRadius(element, targetContainer, imgRect) {
+    if (!element || !imgRect) return 0;
+    let bestR = parseTopRightRadiusPx(element, imgRect.width, imgRect.height);
+    let cur = element.parentElement;
+    for (let depth = 0; cur && depth < 5; depth += 1) {
+      let cs = null;
+      try { cs = getComputedStyle(cur); } catch {}
+      const ov = cs ? `${cs.overflow || ''} ${cs.overflowX || ''} ${cs.overflowY || ''}` : '';
+      const clips = ov.includes('hidden') || ov.includes('clip') || cur === targetContainer;
+      if (clips) {
+        const cr = typeof cur.getBoundingClientRect === 'function' ? cur.getBoundingClientRect() : imgRect;
+        // Only inherit wrapper radius if its top-right corner touches/hugs the image's top-right corner
+        const rightGap = Math.abs((cr.right || 0) - imgRect.right);
+        const topGap = Math.abs((cr.top || 0) - imgRect.top);
+        if (rightGap <= 4 && topGap <= 4) {
+          const r = parseTopRightRadiusPx(cur, cr.width || imgRect.width, cr.height || imgRect.height);
+          if (r > bestR) bestR = r;
+        }
+      }
+      if (cur === targetContainer) break;
+      cur = cur.parentElement;
+    }
+    return bestR;
+  }
+
+  function resolveCornerDockLayout(element, targetContainer, badgeEntries, settings) {
+    if (!element || !targetContainer || !Array.isArray(badgeEntries) || !badgeEntries.length) return null;
+    if (settings && settings.cornerDockedBadge === false) return null;
+    if (hasTransparentImageBackground(element)) return null;
+
+    const imgRect = typeof element.getBoundingClientRect === 'function' ? element.getBoundingClientRect() : null;
+    const contRect = typeof targetContainer.getBoundingClientRect === 'function' ? targetContainer.getBoundingClientRect() : null;
+    if (!imgRect || !contRect || imgRect.width <= 0 || imgRect.height <= 0) return null;
+
+    const rowHeight = badgeEntries.length === 1 ? 25 : 23;
+    const stackH = badgeEntries.length * rowHeight;
+    const maxChars = badgeEntries.reduce((acc, e) => Math.max(acc, formatBadgeText(e).length), 8);
+    const estStackW = Math.round(maxChars * 7.4 + 22);
+    const filletR = 10;
+
+    // Require enough room so the docked corner tab + outward fillets fit cleanly inside the image bounds
+    if (imgRect.width < Math.max(124, estStackW + filletR + 12)) return null;
+    if (imgRect.height < Math.max(54, stackH + filletR + 12)) return null;
+
+    const cornerR = getEffectiveTopRightRadius(element, targetContainer, imgRect);
+    const maxCircularCorner = Math.min(imgRect.width, imgRect.height) * 0.42;
+    if (cornerR > maxCircularCorner) {
+      // Circular / pill images (e.g. 50% avatars) fall back to classic floating pill
+      return null;
+    }
+
+    const contClientTop = targetContainer.clientTop || 0;
+    const contClientLeft = targetContainer.clientLeft || 0;
+    const contPadRightEdge = (contRect.left || 0) + contClientLeft + (targetContainer.clientWidth || contRect.width || 0);
+    const topOffset = Math.max(0, Math.round(imgRect.top - (contRect.top + contClientTop)));
+    const rightOffset = Math.max(0, Math.round(contPadRightEdge - imgRect.right));
+
+    return {
+      topOffset,
+      rightOffset,
+      cornerRadius: cornerR,
+      filletRadius: filletR,
+      stackHeightEstimate: stackH,
+      imgHeight: Math.round(imgRect.height)
+    };
+  }
+
+  function createConcaveFilletSvg(rgbColor, filletR = 10) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(filletR));
+    svg.setAttribute('height', String(filletR));
+    svg.setAttribute('viewBox', `0 0 ${filletR} ${filletR}`);
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', `M 0 0 L ${filletR} 0 L ${filletR} ${filletR} A ${filletR} ${filletR} 0 0 0 0 0 Z`);
+    path.setAttribute('fill', rgbColor);
+    svg.appendChild(path);
+    svg.style.setProperty('display', 'block', 'important');
+    svg.style.setProperty('width', `${filletR}px`, 'important');
+    svg.style.setProperty('height', `${filletR}px`, 'important');
+    svg.style.setProperty('pointer-events', 'none', 'important');
+    return svg;
+  }
+
+  function createCornerDockedBadgeElement(badgeEntries, fallbackColor, layout, visibleNow) {
+    const filletR = layout.filletRadius || 10;
+    const cornerR = Math.max(0, layout.cornerRadius || 0);
+    const bottomLeftR = Math.min(11, Math.max(8, cornerR || 10));
+
+    const dock = document.createElement('div');
+    dock.className = 'ai-badge-dock';
+    dock.style.setProperty('position', 'absolute', 'important');
+    dock.style.setProperty('top', `${layout.topOffset}px`, 'important');
+    dock.style.setProperty('right', `${layout.rightOffset}px`, 'important');
+    dock.style.setProperty('z-index', '2147483640', 'important');
+    dock.style.setProperty('display', 'flex', 'important');
+    dock.style.setProperty('flex-direction', 'column', 'important');
+    dock.style.setProperty('align-items', 'flex-end', 'important');
+    dock.style.setProperty('pointer-events', 'none', 'important');
+    dock.style.setProperty('margin', '0', 'important');
+    dock.style.setProperty('padding', '0', 'important');
+    dock.style.setProperty('border', '0', 'important');
+    dock.style.setProperty('box-sizing', 'border-box', 'important');
+    dock.style.setProperty('opacity', visibleNow ? '0.94' : '0', 'important');
+    dock.style.setProperty('transition', 'opacity 0.2s ease', 'important');
+
+    const stack = document.createElement('div');
+    stack.className = 'ai-badge-dock-stack';
+    stack.style.setProperty('position', 'relative', 'important');
+    stack.style.setProperty('display', 'flex', 'important');
+    stack.style.setProperty('flex-direction', 'column', 'important');
+    stack.style.setProperty('align-items', 'stretch', 'important');
+    stack.style.setProperty('gap', '0', 'important');
+    stack.style.setProperty('overflow', 'hidden', 'important');
+    stack.style.setProperty('margin', '0', 'important');
+    stack.style.setProperty('padding', '0', 'important');
+    stack.style.setProperty('border', '0', 'important');
+    stack.style.setProperty('box-sizing', 'border-box', 'important');
+    stack.style.setProperty('border-top-left-radius', '0', 'important');
+    stack.style.setProperty('border-top-right-radius', `${cornerR}px`, 'important');
+    stack.style.setProperty('border-bottom-right-radius', '0', 'important');
+    stack.style.setProperty('border-bottom-left-radius', `${bottomLeftR}px`, 'important');
+
+    const resolvedColors = badgeEntries.map((entry) => {
+      const rgb = hexToRgb(entry.color || fallbackColor) || { r: 255, g: 0, b: 100 };
+      return `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`;
+    });
+
+    const singleMinHeight = (badgeEntries.length === 1 && cornerR > 25 && layout.imgHeight >= cornerR + 30)
+      ? Math.min(34, cornerR)
+      : 0;
+
+    const itemBadges = [];
+    badgeEntries.forEach((entry, index) => {
+      const badge = document.createElement('span');
+      badge.className = 'ai-badge ai-badge-dock-item';
+      badge.textContent = formatBadgeText(entry);
+      const bg = resolvedColors[index];
+      badge.style.setProperty('display', 'flex', 'important');
+      badge.style.setProperty('align-items', 'center', 'important');
+      badge.style.setProperty('justify-content', 'flex-end', 'important');
+      badge.style.setProperty('margin', '0', 'important');
+      badge.style.setProperty('padding', badgeEntries.length === 1 ? '4px 10px' : '3.5px 10px', 'important');
+      if (singleMinHeight > 0) {
+        badge.style.setProperty('min-height', `${singleMinHeight}px`, 'important');
+      }
+      badge.style.setProperty('color', '#fff', 'important');
+      badge.style.setProperty('font-size', '12px', 'important');
+      badge.style.setProperty('font-weight', '700', 'important');
+      badge.style.setProperty('line-height', '1.35', 'important');
+      badge.style.setProperty('border', '0', 'important');
+      badge.style.setProperty('border-radius', '0', 'important');
+      badge.style.setProperty('background', bg, 'important');
+      badge.style.setProperty('cursor', 'pointer', 'important');
+      badge.style.setProperty('user-select', 'none', 'important');
+      badge.style.setProperty('white-space', 'nowrap', 'important');
+      badge.style.setProperty('box-sizing', 'border-box', 'important');
+      badge.style.setProperty('pointer-events', 'auto', 'important');
+      badge.style.setProperty('opacity', '1', 'important');
+      badge.style.setProperty('visibility', 'visible', 'important');
+      if (index > 0 && bg === resolvedColors[index - 1]) {
+        badge.style.setProperty('border-top', '1px solid rgba(255, 255, 255, 0.24)', 'important');
+      }
+      stack.appendChild(badge);
+      itemBadges.push(badge);
+    });
+
+    dock.appendChild(stack);
+
+    // Top-left concave outward fillet flush against the top edge
+    const tlFillet = createConcaveFilletSvg(resolvedColors[0], filletR);
+    tlFillet.className = 'ai-badge-dock-fillet-tl';
+    tlFillet.style.setProperty('position', 'absolute', 'important');
+    tlFillet.style.setProperty('top', '0', 'important');
+    tlFillet.style.setProperty('right', 'calc(100% - 0.5px)', 'important');
+    dock.appendChild(tlFillet);
+
+    // Bottom-right concave outward fillet flush against the right edge
+    if (cornerR <= Math.max(layout.stackHeightEstimate, singleMinHeight)) {
+      const brFillet = createConcaveFilletSvg(resolvedColors[resolvedColors.length - 1], filletR);
+      brFillet.className = 'ai-badge-dock-fillet-br';
+      brFillet.style.setProperty('position', 'absolute', 'important');
+      brFillet.style.setProperty('top', 'calc(100% - 0.5px)', 'important');
+      brFillet.style.setProperty('right', '0', 'important');
+      dock.appendChild(brFillet);
+    }
+
+    return { dock, itemBadges };
+  }
+
   function createImageBadgeElement(entry, index, fallbackColor) {
     const badge = document.createElement('span');
     badge.className = 'ai-badge';
@@ -1085,9 +1409,7 @@
     badge.style.setProperty('white-space', 'nowrap', 'important');
     badge.style.setProperty('box-sizing', 'border-box', 'important');
     badge.style.setProperty('pointer-events', 'auto', 'important');
-    const pct = entry.score * 100;
-    const pctText = (pct > 0 && pct < 1) ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
-    badge.textContent = `${entry.label} ${pctText}`;
+    badge.textContent = formatBadgeText(entry);
     const badgeRgb = hexToRgb(entry.color || fallbackColor) || { r: 255, g: 0, b: 100 };
     badge.style.setProperty('background', `rgba(${badgeRgb.r}, ${badgeRgb.g}, ${badgeRgb.b}, 0.9)`, 'important');
     return badge;

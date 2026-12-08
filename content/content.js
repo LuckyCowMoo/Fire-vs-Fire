@@ -65,6 +65,7 @@ let settings = {
   minTextLength: 250,             // Minimum character length for text to be classified
   verboseLogs: false,             // Show detailed logging for processing details
   lazyLoad: false,                // Unload models after use (true) or keep in memory (false)
+  cornerDockedBadge: true,        // Dock AI badges flush to top-right corner with curved fillets
   ensembles: null                 // Ensemble configs (loaded from storage)
 };
 
@@ -1279,6 +1280,12 @@ function dispatchSingleImageItem(imgObj, modelConfig) {
   }
 
   ext.runtime.sendMessage(messagePayload).then((resp) => {
+    if (resp && resp.ok && resp.transparentBg && imgObj.element && imgObj.element.dataset) {
+      imgObj.element.dataset.fvfTransparentBg = '1';
+      if (itemResults.has(itemId) && imgObj.element.classList?.contains('ai-detected')) {
+        applyStylesForItem(itemId);
+      }
+    }
     if (resp && resp.ok === false && resp.error !== 'paused_by_power_policy') {
       if (resp.error === 'cancelled_superseded') {
         pendingItemIds.delete(itemId);
@@ -2999,6 +3006,7 @@ async function loadSettings() {
       'textAiThreshold',
       'verboseLogs',
       'lazyLoad',
+      'cornerDockedBadge',
       'minTextLength',
       'minImageDimension',
       'ensembleConfigsV2'
@@ -3064,6 +3072,7 @@ async function loadSettings() {
     if (res && typeof res.textAiThreshold === 'number') settings.textAiThreshold = res.textAiThreshold;
     if (res && typeof res.verboseLogs === 'boolean') settings.verboseLogs = res.verboseLogs;
     if (res && typeof res.lazyLoad === 'boolean') settings.lazyLoad = res.lazyLoad;
+    if (res && typeof res.cornerDockedBadge === 'boolean') settings.cornerDockedBadge = res.cornerDockedBadge;
     if (res && typeof res.minTextLength === 'number' && Number.isFinite(res.minTextLength)) {
       settings.minTextLength = Math.max(50, Math.min(2000, res.minTextLength));
     }
@@ -4687,7 +4696,7 @@ async function reloadSettingsAndRescan() {
 if (ext && ext.storage && ext.storage.onChanged) {
   ext.storage.onChanged.addListener((changes) => {
     const classificationKeys = ['enabled', 'altTextOnly', 'ignoreSmallImages', 'investigator', 'minImageDimension', 'minTextLength'];
-    const visualKeys = ['blurAmount', 'borderMultiplier', 'borderColor', 'textBlurAmount', 'textStrikethroughEnabled', 'imageAiThreshold', 'textAiThreshold'];
+    const visualKeys = ['blurAmount', 'borderMultiplier', 'borderColor', 'textBlurAmount', 'textStrikethroughEnabled', 'imageAiThreshold', 'textAiThreshold', 'cornerDockedBadge'];
     const performanceKeys = ['classificationDelay', 'verboseLogs', 'lazyLoad', 'imageCaptureQuality', 'miniBatchSize'];
 
     const ensembleChanged = Object.prototype.hasOwnProperty.call(changes, 'ensembleConfigsV2');

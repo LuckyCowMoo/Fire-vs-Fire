@@ -27,6 +27,44 @@ img.ai-detected.fvf-hover-active {
   white-space: nowrap;
 }
 
+.ai-badge-dock {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-sizing: border-box;
+  transition: opacity 0.2s ease;
+}
+
+.ai-badge-dock-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-sizing: border-box;
+}
+
+.ai-badge-dock-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin: 0;
+  border: 0;
+  box-sizing: border-box;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
 img.fvf-safe-flash {
   animation: fvf-safe-flash-img 0.65s ease-out 1 !important;
 }

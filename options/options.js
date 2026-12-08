@@ -28,6 +28,7 @@ const imageCaptureQualityValue = document.getElementById('imageCaptureQualityVal
 const verboseLogsInput = document.getElementById('verboseLogs');
 const lazyLoadInput = document.getElementById('lazyLoad');
 const disableUpdateNotificationsInput = document.getElementById('disableUpdateNotifications');
+const cornerDockedBadgeInput = document.getElementById('cornerDockedBadge');
 const enableManualBlurContextMenuInput = document.getElementById('enableManualBlurContextMenu');
 const minTextLengthInput = document.getElementById('minTextLength');
 
@@ -772,6 +773,7 @@ function createLivePreview(ensemble) {
 
   const refresh = () => {
     if (!targetEl || !VE) return;
+    previewSettings.cornerDockedBadge = cornerDockedBadgeInput ? Boolean(cornerDockedBadgeInput.checked) : true;
     VE.applyPreviewFromEnsemble(targetEl, ensemble, previewSettings, availableClassifiers);
     if (isHovered && (ensemble.modality || 'image') === 'image') {
       VE.applyImageInteractionState(targetEl, 'hover');
@@ -2570,6 +2572,7 @@ function writeUiSnapshotCache() {
       verboseLogs: Boolean(verboseLogsInput?.checked),
       lazyLoad: Boolean(lazyLoadInput?.checked),
       disableUpdateNotifications: Boolean(disableUpdateNotifications),
+      cornerDockedBadge: cornerDockedBadgeInput ? Boolean(cornerDockedBadgeInput.checked) : true,
       enableManualBlurContextMenu: Boolean(enableManualBlurContextMenuInput?.checked),
       minTextLength: parseInt(minTextLengthInput?.value || '250', 10) || 250,
       ensembleConfigsV2: ensembleConfigs,
@@ -2637,6 +2640,13 @@ function applySettingsToUI(res, { render = true } = {}) {
   if (disableUpdateNotificationsInput) {
     disableUpdateNotificationsInput.checked = disableUpdateNotifications;
   }
+  if (cornerDockedBadgeInput) {
+    if (typeof res.cornerDockedBadge === 'boolean') {
+      cornerDockedBadgeInput.checked = res.cornerDockedBadge;
+    } else if (!settingsLoaded) {
+      cornerDockedBadgeInput.checked = true;
+    }
+  }
   if (enableManualBlurContextMenuInput) {
     enableManualBlurContextMenuInput.checked = Boolean(res.enableManualBlurContextMenu);
   }
@@ -2698,6 +2708,7 @@ async function load() {
       'verboseLogs',
       'lazyLoad',
       'disableUpdateNotifications',
+      'cornerDockedBadge',
       'enableManualBlurContextMenu',
       'minTextLength',
       'classifierTimings',
@@ -2872,6 +2883,14 @@ if (disableUpdateNotificationsInput) {
     } else {
       fetchModels({ forceUpdateCheck: false }).catch(() => {});
     }
+  });
+}
+
+if (cornerDockedBadgeInput) {
+  cornerDockedBadgeInput.addEventListener('change', async () => {
+    await saveSetting('cornerDockedBadge', cornerDockedBadgeInput.checked);
+    writeUiSnapshotCache();
+    renderEnsembles();
   });
 }
 

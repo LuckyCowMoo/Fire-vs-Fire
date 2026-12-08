@@ -698,6 +698,50 @@ let imageFetchSeq = 0;
 const imageFetchWaitQueue = [];
 const hoveredItemByTab = new Map(); // tabId -> { pageId, itemId }
 const boostedItemsByTab = new Map(); // tabId -> Set<itemId>
+const transparentImageUrlCache = new Map(); // imageUrl -> boolean
+
+function recordTransparentImageUrl(imageUrl, hasAlpha) {
+  if (!imageUrl) return;
+  if (transparentImageUrlCache.size > 1000) {
+    const oldest = transparentImageUrlCache.keys().next().value;
+    if (oldest !== undefined) transparentImageUrlCache.delete(oldest);
+  }
+  transparentImageUrlCache.set(imageUrl, Boolean(hasAlpha));
+}
+
+function detectBitmapPerimeterTransparency(bitmap) {
+  if (!bitmap || !bitmap.width || !bitmap.height) return false;
+  try {
+    const sampleSize = 16;
+    let ctx = null;
+    let cleanup = null;
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const off = new OffscreenCanvas(sampleSize, sampleSize);
+      ctx = off.getContext('2d', { willReadFrequently: true });
+      cleanup = () => { off.width = 0; off.height = 0; };
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const c = document.createElement('canvas');
+      c.width = sampleSize;
+      c.height = sampleSize;
+      ctx = c.getContext('2d', { willReadFrequently: true });
+      cleanup = () => { c.width = 0; c.height = 0; };
+    }
+    if (!ctx) return false;
+    ctx.clearRect(0, 0, sampleSize, sampleSize);
+    ctx.drawImage(bitmap, 0, 0, sampleSize, sampleSize);
+    const data = ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+    cleanup();
+    for (let y = 0; y < sampleSize; y += 1) {
+      for (let x = 0; x < sampleSize; x += 1) {
+        if (x === 0 || y === 0 || x === sampleSize - 1 || y === sampleSize - 1) {
+          const alpha = data[(y * sampleSize + x) * 4 + 3];
+          if (alpha < 245) return true;
+        }
+      }
+    }
+  } catch (_) {}
+  return false;
+}
 
 function isTabCurrentlyActive(tabId, windowId) {
   if (tabId == null) return true;
@@ -845,6 +889,11 @@ async function fetchCrossOriginImageAsBase64(imageUrl, maxDim = 768, quality = 1
         let h = bitmap.height || 0;
         if (w >= 32 && h >= 32) {
           const mime = (blob.type || '').toLowerCase();
+          if (mime && mime !== 'image/jpeg' && mime !== 'image/jpg') {
+            recordTransparentImageUrl(imageUrl, detectBitmapPerimeterTransparency(bitmap));
+          } else {
+            recordTransparentImageUrl(imageUrl, false);
+          }
           const isDirectFormat = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp';
           if (w <= maxDim && h <= maxDim && clampedQuality >= 0.99 && isDirectFormat && blob.size <= 1572864) {
             bitmap.close?.();
@@ -1025,7 +1074,12 @@ async function handleClassifySingleItem(message, sender) {
     }
   }
 
-  return { ok: true, itemId, totalPackets };
+  return {
+    ok: true,
+    itemId,
+    totalPackets,
+    transparentBg: Boolean(transparentImageUrlCache.get(message.src || message.url || itemId))
+  };
 }
 
 async function syncActiveTabContext() {

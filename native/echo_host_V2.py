@@ -2204,8 +2204,7 @@ def benchmark_classifier(
                 target_cid = cid
                 break
 
-    mem = get_memory_manager()
-    classifier = mem.acquire_classifier(target_cid, lazy_load=False)
+    classifier = memory_manager.acquire_classifier(target_cid, lazy_load=False)
     if classifier is None:
         resp = {"ok": False, "modelId": model_id, "error": f"Classifier '{model_id}' is not installed or could not be loaded."}
         if request_id:

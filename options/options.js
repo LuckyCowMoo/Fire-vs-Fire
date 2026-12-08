@@ -3116,10 +3116,18 @@ async function fetchModels({ forceUpdateCheck = false } = {}) {
     const nextClassifiers = rawClassifiers.length
       ? rawClassifiers
       : models.map((id) => ({ id, name: id, label: 'AI generated', modalities: [] }));
+    const hostTimings = (resp.classifierTimings && typeof resp.classifierTimings === 'object')
+      ? resp.classifierTimings
+      : (resp.raw && resp.raw.classifierTimings && typeof resp.raw.classifierTimings === 'object' ? resp.raw.classifierTimings : null);
+    if (hostTimings) {
+      classifierTimings = hostTimings;
+    }
     const classifiersChanged = JSON.stringify(availableClassifiers) !== JSON.stringify(nextClassifiers);
     availableClassifiers = nextClassifiers;
     if (classifiersChanged || (categoryPanelEl && !categoryPanelEl.hidden && categoryPanelEl.childElementCount === 0)) {
       renderEnsembles();
+    } else if (hostTimings) {
+      updateClassifierRateLabels();
     }
     setModelStatus(models.length ? `${models.length} model(s) loaded` : 'No models found');
 

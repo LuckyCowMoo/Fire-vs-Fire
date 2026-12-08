@@ -551,11 +551,33 @@ async function checkBridgeAndNativeStatus() {
 }
 
 let lastRenderFingerprint = '';
+let modelClassifierTimings = {};
+const activeBenchmarks = new Set();
+
+function formatTileClassifierRate(modelId, modality) {
+  const t = modelClassifierTimings && modelClassifierTimings[modelId];
+  if (!t || !t.avgMs || t.avgMs <= 0) return null;
+  const perSec = 1000 / t.avgMs;
+  const mod = String(modality || '').toLowerCase();
+  const unit = mod === 'image'
+    ? 'img/s'
+    : mod === 'text'
+      ? 'txt/s'
+      : mod === 'video'
+        ? 'vid/s'
+        : mod === 'audio'
+          ? 'aud/s'
+          : '/s';
+  return `${perSec.toFixed(3)} ${unit}`;
+}
 
 function buildRenderFingerprint() {
   const models = (officialCatalog && Array.isArray(officialCatalog.models)) ? officialCatalog.models : [];
   return models
-    .map((m) => `${m.id}:${m.status}:${installedModels.has(m.id) ? 1 : 0}:${m.update_available ? 1 : 0}:${m.disk_size || ''}`)
+    .map((m) => {
+      const avgMs = modelClassifierTimings && modelClassifierTimings[m.id] ? modelClassifierTimings[m.id].avgMs : '';
+      return `${m.id}:${m.status}:${installedModels.has(m.id) ? 1 : 0}:${m.update_available ? 1 : 0}:${m.disk_size || ''}:${avgMs}:${activeBenchmarks.has(m.id) ? 1 : 0}`;
+    })
     .sort()
     .join('|');
 }
@@ -616,6 +638,9 @@ async function loadOfficialModelsCatalog(force = false) {
         });
         installedModels.clear();
         nextInstalled.forEach((id) => installedModels.add(id));
+        if (res.classifierTimings && typeof res.classifierTimings === 'object') {
+          modelClassifierTimings = res.classifierTimings;
+        }
 
         updateNativeHostUI();
         updateSelectedModelsSummary();
@@ -743,6 +768,17 @@ function createModelTileElement(model) {
   const sizeLabel = isInstalled ? `Size on disk: ${sizeText}` : `Download: ${sizeText}`;
   const ramText = model.ram_size || 'N/A';
 
+  let speedSlotHtml = '';
+  if (isAvailable && isInstalled) {
+    const rateText = formatTileClassifierRate(model.id, model.modality);
+    const isBench = activeBenchmarks.has(model.id);
+    if (rateText && !isBench) {
+      speedSlotHtml = `<span class="model-arch-chip model-speed-chip">Speed: ${rateText}</span>`;
+    } else {
+      speedSlotHtml = `<button type="button" class="btn-tile-benchmark" data-model-id="${model.id}" ${isBench ? 'disabled' : ''} title="Run a short inference benchmark to measure model speed on this machine">${isBench ? 'Benchmarking…' : '⚡ Benchmark'}</button>`;
+    }
+  }
+
   let footerActionHtml = '';
   if (!isAvailable) {
     const badgeText = model.status === 'coming_next' ? 'Coming Next' : 'Coming Soon';
@@ -803,10 +839,19 @@ function createModelTileElement(model) {
       <div class="model-meta-middle">
         <span class="model-arch-chip">${sizeLabel}</span>
         <span class="model-arch-chip">RAM: ${ramText}</span>
+        ${speedSlotHtml}
       </div>
     </div>
     ${footerActionHtml}
   `;
+
+  const benchBtn = tile.querySelector('.btn-tile-benchmark');
+  if (benchBtn) {
+    benchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      benchmarkSingleModel(model.id, model.modality, benchBtn);
+    });
+  }
 
   const dlBtn = tile.querySelector('.btn-tile-download');
   if (dlBtn) {
@@ -1044,6 +1089,41 @@ function handleDownloadProgressEvent(progress) {
       label.textContent = progress.status;
     } else {
       label.textContent = `${percent}%`;
+    }
+  }
+}
+
+async function benchmarkSingleModel(modelId, modality, btnEl) {
+  if (!modelId || activeBenchmarks.has(modelId)) return;
+  activeBenchmarks.add(modelId);
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = 'Benchmarking…';
+  }
+
+  try {
+    const res = await sendBridgeMessage('BENCHMARK_MODEL', { modelId, modality }, 120000);
+    if (!res || res.ok !== true) {
+      throw new Error((res && res.error) || 'Benchmark failed');
+    }
+    if (res.classifierTimings && typeof res.classifierTimings === 'object') {
+      modelClassifierTimings = res.classifierTimings;
+    } else if (res.timing && typeof res.timing.avgMs === 'number') {
+      modelClassifierTimings[modelId] = res.timing;
+    }
+    activeBenchmarks.delete(modelId);
+    renderModalityQuadrants();
+  } catch (err) {
+    activeBenchmarks.delete(modelId);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = '⚡ Benchmark failed';
+      setTimeout(() => {
+        if (btnEl.isConnected && !activeBenchmarks.has(modelId)) {
+          btnEl.textContent = '⚡ Benchmark';
+        }
+      }, 2200);
     }
   }
 }

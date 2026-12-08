@@ -1887,12 +1887,17 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'GET_OFFICIAL_CATALOG') {
     sendToNative({ type: 'getOfficialCatalog', version: 2, force: Boolean(message.force) }, { timeoutMs: 8000 })
       .then((res) => {
+        const timings = (res && res.classifierTimings && typeof res.classifierTimings === 'object') ? res.classifierTimings : {};
+        if (ext.storage && ext.storage.local && Object.keys(timings).length) {
+          ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
+        }
         sendResponse({
           ok: true,
           nativeConnected: true,
           catalog: res.catalog,
           installedModels: res.installedModels || [],
-          classifiers: res.classifiers || []
+          classifiers: res.classifiers || [],
+          classifierTimings: timings
         });
       })
       .catch(async (err) => {
@@ -2219,14 +2224,56 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const models = rawClassifiers.length
           ? rawClassifiers.map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
           : (response.models || response.model_files || []);
+        const timings = (response && response.classifierTimings && typeof response.classifierTimings === 'object')
+          ? response.classifierTimings
+          : null;
+        if (timings && ext.storage && ext.storage.local) {
+          ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
+        }
         sendResponse({
           ok: true,
           models,
           raw: response,
+          classifierTimings: timings || {},
           updates: response.updates || null
         });
       })
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'GET_CLASSIFIER_TIMINGS') {
+    sendToNative({ type: 'getClassifierTimings', version: 2 }, { timeoutMs: 8000 })
+      .then((res) => {
+        const timings = (res && res.classifierTimings && typeof res.classifierTimings === 'object')
+          ? res.classifierTimings
+          : {};
+        if (ext.storage && ext.storage.local) {
+          ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
+        }
+        sendResponse({ ok: true, classifierTimings: timings });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'BENCHMARK_MODEL') {
+    sendToNative({
+      type: 'benchmarkClassifier',
+      version: 2,
+      modelId: message.modelId,
+      modality: message.modality || null
+    }, { timeoutMs: 120000 })
+      .then((res) => {
+        const timings = (res && res.classifierTimings && typeof res.classifierTimings === 'object')
+          ? res.classifierTimings
+          : null;
+        if (timings && ext.storage && ext.storage.local) {
+          ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
+        }
+        sendResponse(res || { ok: false, error: 'Empty response from native host' });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : String(err) }));
     return true;
   }
 

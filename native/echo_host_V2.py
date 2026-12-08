@@ -28,6 +28,7 @@ import time
 import hashlib
 import threading
 import gc
+import statistics
 import zipfile
 from pathlib import Path
 from collections import OrderedDict
@@ -1114,15 +1115,17 @@ class PriorityClassificationEngine:
             except Exception:
                 clf_name = cid
 
-            c_t0 = time.time()
+            c_t0 = time.perf_counter()
             try:
                 score = classifier.process_item(decoded_input, modality)
             except Exception as exc:
                 log(f"[InferenceWorker] '{cid}' failed during process_item: {exc}")
                 score = -1.0
-            c_ms = int((time.time() - c_t0) * 1000)
+            c_ms_float = max(0.001, (time.perf_counter() - c_t0) * 1000.0)
+            c_ms = round(c_ms_float, 3)
 
             if score >= 0.0:
+                record_classifier_timing(cid, c_ms_float, modality=modality)
                 score_record = {
                     "score": round(float(score), 4),
                     "label": clf_label,
@@ -1394,6 +1397,7 @@ def list_models(
         'ok': True,
         'classifiers': available,
         'model_files': [],
+        'classifierTimings': get_classifier_timings_snapshot(),
     }
     if check_updates:
         try:
@@ -1954,6 +1958,338 @@ def _remove_installed_model_version(model_id: str) -> None:
         _write_installed_versions(versions)
 
 
+# ============================================================================
+# Persistent Machine-Local Classifier Timing Store & Benchmarking
+# ============================================================================
+
+_TIMINGS_LOCK = threading.Lock()
+_TIMINGS_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_TIMINGS_LAST_FLUSH_TS = 0.0
+_TIMINGS_DIRTY = False
+_TIMINGS_WINDOW_SIZE = 20
+_TIMINGS_EMA_ALPHA = 0.25
+
+
+def _classifier_timings_path() -> Path:
+    return Path(__file__).resolve().parent / ".classifier_timings.json"
+
+
+def _load_classifier_timings_unlocked() -> Dict[str, Dict[str, Any]]:
+    global _TIMINGS_CACHE
+    if _TIMINGS_CACHE is not None:
+        return _TIMINGS_CACHE
+    path = _classifier_timings_path()
+    loaded: Dict[str, Dict[str, Any]] = {}
+    if path.exists():
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                for cid, entry in raw.items():
+                    if not isinstance(cid, str) or not isinstance(entry, dict):
+                        continue
+                    avg_ms = entry.get("avgMs")
+                    if not isinstance(avg_ms, (int, float)) or not math.isfinite(avg_ms) or avg_ms <= 0:
+                        continue
+                    recent = [
+                        float(x) for x in (entry.get("recentMs") or [])
+                        if isinstance(x, (int, float)) and math.isfinite(x) and 0 < x <= 120000.0
+                    ][-_TIMINGS_WINDOW_SIZE:]
+                    loaded[cid] = {
+                        "avgMs": round(float(avg_ms), 3),
+                        "lastMs": round(float(entry.get("lastMs") or avg_ms), 3),
+                        "count": int(entry.get("count") or len(recent) or 1),
+                        "recentMs": recent,
+                        "updatedAt": int(entry.get("updatedAt") or 0),
+                        "source": str(entry.get("source") or "live"),
+                        "modality": str(entry.get("modality") or ""),
+                    }
+        except Exception as exc:
+            log(f"[Timings] Failed to read .classifier_timings.json: {exc}")
+    _TIMINGS_CACHE = loaded
+    return _TIMINGS_CACHE
+
+
+def _flush_classifier_timings_unlocked(force: bool = False) -> None:
+    global _TIMINGS_LAST_FLUSH_TS, _TIMINGS_DIRTY
+    if _TIMINGS_CACHE is None or (not _TIMINGS_DIRTY and not force):
+        return
+    now = time.time()
+    if not force and (now - _TIMINGS_LAST_FLUSH_TS) < 4.0:
+        return
+    path = _classifier_timings_path()
+    tmp_path = path.with_suffix(".json.tmp")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(_TIMINGS_CACHE, fh, indent=2)
+        os.replace(tmp_path, path)
+        _TIMINGS_LAST_FLUSH_TS = now
+        _TIMINGS_DIRTY = False
+    except Exception as exc:
+        log(f"[Timings] Failed to write .classifier_timings.json: {exc}")
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+
+
+def get_classifier_timings_snapshot() -> Dict[str, Dict[str, Any]]:
+    with _TIMINGS_LOCK:
+        cache = _load_classifier_timings_unlocked()
+        if _TIMINGS_DIRTY:
+            _flush_classifier_timings_unlocked(force=True)
+        out: Dict[str, Dict[str, Any]] = {}
+        for cid, entry in cache.items():
+            out[cid] = {
+                "avgMs": entry["avgMs"],
+                "lastMs": entry["lastMs"],
+                "count": entry["count"],
+                "updatedAt": entry["updatedAt"],
+                "source": entry.get("source", "live"),
+                "modality": entry.get("modality", ""),
+            }
+        return out
+
+
+def record_classifier_timing(
+    classifier_id: str,
+    duration_ms: float,
+    modality: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    global _TIMINGS_DIRTY
+    if not classifier_id or not isinstance(duration_ms, (int, float)):
+        return None
+    if not math.isfinite(duration_ms) or duration_ms <= 0.0 or duration_ms > 120000.0:
+        return None
+
+    with _TIMINGS_LOCK:
+        cache = _load_classifier_timings_unlocked()
+        prev = cache.get(classifier_id)
+        if prev is None:
+            recent = [round(float(duration_ms), 3)]
+            entry = {
+                "avgMs": round(float(duration_ms), 3),
+                "lastMs": round(float(duration_ms), 3),
+                "count": 1,
+                "recentMs": recent,
+                "updatedAt": int(time.time() * 1000),
+                "source": "live",
+                "modality": str(modality or ""),
+            }
+        else:
+            recent = list(prev.get("recentMs") or [])
+            if len(recent) >= 3:
+                med = statistics.median(recent)
+                if duration_ms > max(500.0, med * 4.5):
+                    last_two_high = len(recent) >= 2 and recent[-1] > med * 2.5 and recent[-2] > med * 2.5
+                    if not last_two_high:
+                        return {
+                            "avgMs": prev["avgMs"],
+                            "lastMs": prev["lastMs"],
+                            "count": prev["count"],
+                            "updatedAt": prev["updatedAt"],
+                            "source": prev.get("source", "live"),
+                            "modality": prev.get("modality", ""),
+                        }
+            recent.append(round(float(duration_ms), 3))
+            if len(recent) > _TIMINGS_WINDOW_SIZE:
+                recent = recent[-_TIMINGS_WINDOW_SIZE:]
+            prev_avg = float(prev["avgMs"])
+            ema = (1.0 - _TIMINGS_EMA_ALPHA) * prev_avg + _TIMINGS_EMA_ALPHA * float(duration_ms)
+            entry = {
+                "avgMs": round(ema, 3),
+                "lastMs": round(float(duration_ms), 3),
+                "count": int(prev.get("count", 0)) + 1,
+                "recentMs": recent,
+                "updatedAt": int(time.time() * 1000),
+                "source": "live",
+                "modality": str(modality or prev.get("modality") or ""),
+            }
+        cache[classifier_id] = entry
+        _TIMINGS_DIRTY = True
+        _flush_classifier_timings_unlocked(force=False)
+        return {
+            "avgMs": entry["avgMs"],
+            "lastMs": entry["lastMs"],
+            "count": entry["count"],
+            "updatedAt": entry["updatedAt"],
+            "source": entry["source"],
+            "modality": entry["modality"],
+        }
+
+
+def record_classifier_benchmark(
+    classifier_id: str,
+    samples_ms: List[float],
+    modality: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    global _TIMINGS_DIRTY
+    clean = [round(float(x), 3) for x in samples_ms if isinstance(x, (int, float)) and math.isfinite(x) and 0 < x <= 120000.0]
+    if not classifier_id or not clean:
+        return None
+    if len(clean) >= 4:
+        ordered = sorted(clean)
+        trimmed = ordered[:-1]
+    else:
+        trimmed = clean
+    avg_ms = round(sum(trimmed) / len(trimmed), 3)
+    entry = {
+        "avgMs": avg_ms,
+        "lastMs": clean[-1],
+        "count": len(clean),
+        "recentMs": clean[-_TIMINGS_WINDOW_SIZE:],
+        "updatedAt": int(time.time() * 1000),
+        "source": "benchmark",
+        "modality": str(modality or ""),
+    }
+    with _TIMINGS_LOCK:
+        cache = _load_classifier_timings_unlocked()
+        cache[classifier_id] = entry
+        _TIMINGS_DIRTY = True
+        _flush_classifier_timings_unlocked(force=True)
+    return {
+        "avgMs": entry["avgMs"],
+        "lastMs": entry["lastMs"],
+        "count": entry["count"],
+        "updatedAt": entry["updatedAt"],
+        "source": entry["source"],
+        "modality": entry["modality"],
+    }
+
+
+def clear_classifier_timing(classifier_id: str) -> None:
+    global _TIMINGS_DIRTY
+    if not classifier_id:
+        return
+    with _TIMINGS_LOCK:
+        cache = _load_classifier_timings_unlocked()
+        if classifier_id in cache:
+            del cache[classifier_id]
+            _TIMINGS_DIRTY = True
+            _flush_classifier_timings_unlocked(force=True)
+
+
+def flush_classifier_timings() -> None:
+    with _TIMINGS_LOCK:
+        _flush_classifier_timings_unlocked(force=True)
+
+
+import atexit
+atexit.register(flush_classifier_timings)
+
+
+def benchmark_classifier(
+    model_id: str,
+    modality: Optional[str] = None,
+    request_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Benchmark an installed classifier using only BaseClassifier's public interface."""
+    if not model_id or not isinstance(model_id, str):
+        resp: Dict[str, Any] = {"ok": False, "error": "Invalid modelId"}
+        if request_id:
+            resp["requestId"] = request_id
+        return resp
+
+    registry = get_registry()
+    registry.discover_classifiers(force=False)
+
+    target_cid = model_id
+    if not registry.get_classifier_details(target_cid):
+        norm_target = model_id.replace("_", "").lower()
+        for detail in registry.list_available_details(force_rescan=False):
+            cid = detail.get("id", "")
+            if cid.replace("_", "").lower() == norm_target and detail.get("weights_ready"):
+                target_cid = cid
+                break
+
+    mem = get_memory_manager()
+    classifier = mem.acquire_classifier(target_cid, lazy_load=False)
+    if classifier is None:
+        resp = {"ok": False, "modelId": model_id, "error": f"Classifier '{model_id}' is not installed or could not be loaded."}
+        if request_id:
+            resp["requestId"] = request_id
+        return resp
+
+    try:
+        supported = set(classifier.get_supported_modalities() or [])
+    except Exception:
+        supported = set()
+
+    target_mod = modality if (modality and modality in supported) else (
+        "image" if "image" in supported else ("text" if "text" in supported else None)
+    )
+    if target_mod not in ("image", "text"):
+        resp = {
+            "ok": False,
+            "modelId": model_id,
+            "error": f"Benchmarking is not supported for modalities: {sorted(supported)}",
+        }
+        if request_id:
+            resp["requestId"] = request_id
+        return resp
+
+    if target_mod == "image":
+        from PIL import Image as PILImage
+        sample_input: Any = PILImage.new("RGB", (512, 512), color=(112, 128, 144))
+        max_iters = 5
+    else:
+        sample_input = (
+            "This is a sample paragraph used to benchmark local AI text detection throughput accurately across "
+            "hardware configurations. It contains natural sentence structure, punctuation, and varied vocabulary "
+            "so tokenizer and transformer layers execute realistically."
+        )
+        max_iters = 10
+
+    try:
+        classifier.process_item(sample_input, target_mod)
+    except Exception as exc:
+        resp = {"ok": False, "modelId": model_id, "error": f"Warmup failed: {exc}"}
+        if request_id:
+            resp["requestId"] = request_id
+        return resp
+
+    samples_ms: List[float] = []
+    bench_start = time.perf_counter()
+    for idx in range(max_iters):
+        t0 = time.perf_counter()
+        try:
+            score = classifier.process_item(sample_input, target_mod)
+        except Exception as exc:
+            resp = {"ok": False, "modelId": model_id, "error": f"Benchmark inference failed: {exc}"}
+            if request_id:
+                resp["requestId"] = request_id
+            return resp
+        elapsed_ms = max(0.001, (time.perf_counter() - t0) * 1000.0)
+        if score >= 0.0:
+            samples_ms.append(elapsed_ms)
+        if idx >= 1 and (time.perf_counter() - bench_start) > 6.0:
+            break
+
+    if not samples_ms:
+        resp = {"ok": False, "modelId": model_id, "error": "Benchmark produced no valid classification scores."}
+        if request_id:
+            resp["requestId"] = request_id
+        return resp
+
+    entry = record_classifier_benchmark(target_cid, samples_ms, modality=target_mod)
+    if target_cid != model_id:
+        record_classifier_benchmark(model_id, samples_ms, modality=target_mod)
+
+    log(f"[Benchmark] '{model_id}' ({target_mod}): avgMs={entry['avgMs']} over {len(samples_ms)} run(s)")
+    resp = {
+        "ok": True,
+        "modelId": model_id,
+        "classifierId": target_cid,
+        "modality": target_mod,
+        "timing": entry,
+        "classifierTimings": get_classifier_timings_snapshot(),
+    }
+    if request_id:
+        resp["requestId"] = request_id
+    return resp
+
+
 def _merge_remote_into_catalog(
     local_catalog: Optional[Dict[str, Any]],
     remote_catalog: Optional[Dict[str, Any]],
@@ -2164,6 +2500,7 @@ def get_official_catalog_response(request_id: Optional[str] = None, force_remote
         "catalog": catalog,
         "installedModels": catalog.get("installed_models", []),
         "classifiers": classifiers,
+        "classifierTimings": get_classifier_timings_snapshot(),
         "timestamp": int(time.time() * 1000),
     }
     if request_id:
@@ -2447,6 +2784,7 @@ def download_official_model(model_id: str, request_id: Optional[str] = None, for
     final_total = max(cumulative_bytes, effective_total_bytes)
 
     _record_installed_model_version(model_id, str(target_model.get("version") or ""))
+    clear_classifier_timing(model_id)
     _invalidate_update_status_cache()
 
     registry = get_registry()
@@ -2575,6 +2913,9 @@ def uninstall_official_model(model_id: str, request_id: Optional[str] = None) ->
         content_cache.clear_classifier(model_id)
         if canonical_id and canonical_id != model_id:
             content_cache.clear_classifier(canonical_id)
+        clear_classifier_timing(model_id)
+        if canonical_id and canonical_id != model_id:
+            clear_classifier_timing(canonical_id)
         gc.collect()
     except Exception as exc:
         log(f"[Uninstaller] Note on unloading classifier: {exc}")
@@ -3361,6 +3702,34 @@ def main() -> None:
                         except Exception:
                             pass
                 threading.Thread(target=_run_uninstall, daemon=True).start()
+                continue
+
+            elif mtype == 'getClassifierTimings':
+                req_id = msg.get('requestId')
+                send_message({
+                    "ok": True,
+                    "classifierTimings": get_classifier_timings_snapshot(),
+                    **({"requestId": req_id} if req_id else {}),
+                })
+                continue
+
+            elif mtype == 'benchmarkClassifier':
+                model_id = msg.get('modelId')
+                modality = msg.get('modality')
+                req_id = msg.get('requestId')
+                def _run_benchmark(mid=model_id, mod=modality, rid=req_id):
+                    try:
+                        send_message(benchmark_classifier(mid, mod, rid))
+                    except Exception as exc:
+                        log(f"[Benchmark] Unhandled error for {mid}: {type(exc).__name__}: {exc}")
+                        err_resp = {"ok": False, "modelId": mid, "error": f"{type(exc).__name__}: {exc}"}
+                        if rid:
+                            err_resp["requestId"] = rid
+                        try:
+                            send_message(err_resp)
+                        except Exception:
+                            pass
+                threading.Thread(target=_run_benchmark, daemon=True).start()
                 continue
 
             # ------------------------------------------------------------------

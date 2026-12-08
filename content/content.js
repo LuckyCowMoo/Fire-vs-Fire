@@ -2668,23 +2668,8 @@ async function updateClassifierTimings(results) {
   }
 }
 
-let pendingTimingResults = [];
-let timingFlushTimer = null;
-
-function queueClassifierTimings(results) {
-  if (!Array.isArray(results) || results.length === 0) return;
-  pendingTimingResults.push(...results);
-  if (timingFlushTimer) return;
-  timingFlushTimer = setTimeout(async () => {
-    timingFlushTimer = null;
-    const batch = pendingTimingResults;
-    pendingTimingResults = [];
-    try {
-      await updateClassifierTimings(batch);
-    } catch (e) {
-      if (settings.verboseLogs) console.warn('[AI Detector] updateClassifierTimings failed', e);
-    }
-  }, 15000);
+function queueClassifierTimings(_results) {
+  // Per-classifier timings are now measured and persisted centrally in echo_host_V2.py.
 }
 
 function applyStylesForItem(itemId, options = {}) {

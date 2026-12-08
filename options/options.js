@@ -869,7 +869,7 @@ function formatClassifierRate(classifierId, modalities) {
         : mods.includes('audio')
           ? 'aud/s'
           : '/s';
-  return perSec >= 1 ? `${Math.round(perSec)} ${unit}` : `${perSec.toFixed(2)} ${unit}`;
+  return `${perSec.toFixed(3)} ${unit}`;
 }
 
 function getAlignedWeights(classifierIds, weights) {

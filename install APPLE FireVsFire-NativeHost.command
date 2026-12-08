@@ -12,8 +12,8 @@ echo ""
 
 # Clear quarantine flag on extracted folder so helper scripts run smoothly.
 xattr -dr com.apple.quarantine "$SCRIPT_DIR" 2>/dev/null || true
-chmod +x "$SCRIPT_DIR/Install-FireVsFire-NativeHost.command" 2>/dev/null || true
-chmod +x "$SCRIPT_DIR/Uninstall-FireVsFire-NativeHost.command" 2>/dev/null || true
+chmod +x "$SCRIPT_DIR/install APPLE FireVsFire-NativeHost.command" 2>/dev/null || true
+chmod +x "$SCRIPT_DIR/uninstall APPLE FireVsFire-NativeHost.command" 2>/dev/null || true
 chmod +x "$SCRIPT_DIR/native/install-macos.sh" 2>/dev/null || true
 chmod +x "$SCRIPT_DIR/native/uninstall-macos.sh" 2>/dev/null || true
 chmod +x "$SCRIPT_DIR/native/run_host.sh" 2>/dev/null || true

@@ -3365,7 +3365,7 @@ function initNavButtonsAndHostUpdater() {
           badgeEl.className = 'host-status-badge disconnected';
           badgeEl.textContent = '○ Not Connected';
           const isMac = /mac/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '');
-          if (detailEl) detailEl.textContent = isMac ? 'Run Install-FireVsFire-NativeHost.command to connect' : 'Run Install-FireVsFire-NativeHost.bat to connect';
+          if (detailEl) detailEl.textContent = isMac ? 'Run install APPLE FireVsFire-NativeHost.command to connect' : 'Run install WINDOWS FireVsFire-NativeHost.bat to connect';
         }
       }
     } catch (_) {

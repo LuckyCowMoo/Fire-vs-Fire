@@ -1590,10 +1590,10 @@ def get_system_storage_info(host_version: str = "") -> Dict[str, Any]:
                 continue
             host_misc_bytes += _dir_size_bytes(child)
     for top_name in (
-        "Install-FireVsFire-NativeHost.bat",
-        "Uninstall-FireVsFire-NativeHost.bat",
-        "Install-FireVsFire-NativeHost.command",
-        "Uninstall-FireVsFire-NativeHost.command",
+        "install WINDOWS FireVsFire-NativeHost.bat",
+        "uninstall WINDOWS FireVsFire-NativeHost.bat",
+        "install APPLE FireVsFire-NativeHost.command",
+        "uninstall APPLE FireVsFire-NativeHost.command",
         "requirements.txt",
         "manifest.json",
         "LICENSE",

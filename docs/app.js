@@ -1417,11 +1417,11 @@ function updateNativeHostInstallInstructions() {
       'Open your <code>Downloads</code> folder and double-click <code>FireVsFire-NativeHost.zip</code> in Finder to extract it.';
   }
   if (step2Title) {
-    step2Title.innerHTML = 'Open <code>Install-FireVsFire-NativeHost.command</code> (One-Time Approval)';
+    step2Title.innerHTML = 'Open <code>install APPLE FireVsFire-NativeHost.command</code> (One-Time Approval)';
   }
   if (step2Desc) {
     step2Desc.innerHTML =
-      'Inside the extracted folder, right-click (or Control-click) <strong>Install-FireVsFire-NativeHost.command</strong> and choose <strong>Open</strong>. If macOS blocks it, go to <strong>System Settings -> Privacy & Security</strong>, click <strong>Open Anyway</strong>, and confirm <strong>Open</strong>.';
+      'Inside the extracted folder, right-click (or Control-click) <strong>install APPLE FireVsFire-NativeHost.command</strong> and choose <strong>Open</strong>. If macOS blocks it, go to <strong>System Settings -> Privacy & Security</strong>, click <strong>Open Anyway</strong>, and confirm <strong>Open</strong>.';
   }
 }
 

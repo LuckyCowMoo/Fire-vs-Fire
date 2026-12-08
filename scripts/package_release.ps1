@@ -165,10 +165,10 @@ Write-Host "`n[2/2] Creating Backend Native Server Package..." -ForegroundColor 
 $serverTemp = Join-Path $distDir "temp_server"
 New-Item -ItemType Directory -Force -Path $serverTemp | Out-Null
 
-Copy-Item -Path (Join-Path $repoRoot "Install-FireVsFire-NativeHost.bat") -Destination $serverTemp
-Copy-Item -Path (Join-Path $repoRoot "Uninstall-FireVsFire-NativeHost.bat") -Destination $serverTemp
-Copy-Item -Path (Join-Path $repoRoot "Install-FireVsFire-NativeHost.command") -Destination $serverTemp
-Copy-Item -Path (Join-Path $repoRoot "Uninstall-FireVsFire-NativeHost.command") -Destination $serverTemp
+Copy-Item -Path (Join-Path $repoRoot "install WINDOWS FireVsFire-NativeHost.bat") -Destination $serverTemp
+Copy-Item -Path (Join-Path $repoRoot "uninstall WINDOWS FireVsFire-NativeHost.bat") -Destination $serverTemp
+Copy-Item -Path (Join-Path $repoRoot "install APPLE FireVsFire-NativeHost.command") -Destination $serverTemp
+Copy-Item -Path (Join-Path $repoRoot "uninstall APPLE FireVsFire-NativeHost.command") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "manifest.json") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "requirements.txt") -Destination $serverTemp
 Copy-Item -Path (Join-Path $repoRoot "LICENSE") -Destination $serverTemp

@@ -392,8 +392,10 @@
   "host_version": "2.5.0",
   "release_notes": "FvF v2.5.0: Native Windows ARM64 + Qualcomm Hexagon NPU support (101.3 MB A16W8 static-QDQ model with one-time NPU optimization during install, pure-NumPy 24-ch forensics, isolated Bellows x64 training engine with NPU-ready exports); non-ARM platforms unchanged.",
   "host_files": [
-    "Install-FireVsFire-NativeHost.command",
-    "Uninstall-FireVsFire-NativeHost.command",
+    "install APPLE FireVsFire-NativeHost.command",
+    "uninstall APPLE FireVsFire-NativeHost.command",
+    "install WINDOWS FireVsFire-NativeHost.bat",
+    "uninstall WINDOWS FireVsFire-NativeHost.bat",
     "native/install-macos.sh",
     "native/uninstall-macos.sh",
     "native/run_host.sh",

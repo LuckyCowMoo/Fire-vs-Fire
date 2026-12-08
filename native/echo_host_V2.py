@@ -1414,8 +1414,10 @@ GITHUB_RELEASE_LATEST_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fi
 GITHUB_RELEASES_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases"
 OFFICIAL_CATALOG_URL = "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/official_models.json"
 DEFAULT_HOST_FILES = (
-    "Install-FireVsFire-NativeHost.command",
-    "Uninstall-FireVsFire-NativeHost.command",
+    "install APPLE FireVsFire-NativeHost.command",
+    "uninstall APPLE FireVsFire-NativeHost.command",
+    "install WINDOWS FireVsFire-NativeHost.bat",
+    "uninstall WINDOWS FireVsFire-NativeHost.bat",
     "native/install-macos.sh",
     "native/uninstall-macos.sh",
     "native/run_host.sh",
@@ -3077,7 +3079,7 @@ def apply_host_updates(request_id: Optional[str] = None) -> Dict[str, Any]:
         msg = f"Updated {len(updated_files)} native host file(s) from GitHub release {release_tag}."
 
     if sys.platform == "win32" and not _has_cuda_torch() and shutil.which("nvidia-smi"):
-        msg += " Run Install-FireVsFire-NativeHost.bat to finish installing NVIDIA CUDA packages into .venv."
+        msg += " Run install WINDOWS FireVsFire-NativeHost.bat to finish installing NVIDIA CUDA packages into .venv."
 
     resp = {
         "ok": len(errors) == 0 and (len(updated_files) > 0 or already_up_to_date),

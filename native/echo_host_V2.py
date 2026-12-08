@@ -3441,8 +3441,182 @@ def apply_host_updates(request_id: Optional[str] = None) -> Dict[str, Any]:
     return resp
 
 
+_RESOURCE_PRESSURE_LOCK = threading.Lock()
+_RESOURCE_PRESSURE_CACHE: Dict[str, Any] = {
+    "vram_pressure": False,
+    "pressure_reason": "",
+    "memory_load_percent": None,
+    "external_vram_mb": 0.0,
+    "timestamp": 0.0,
+}
+
+
+def get_system_resource_pressure() -> Dict[str, Any]:
+    """Detect whether external intensive processes (games/3D/ML) need VRAM or unified memory."""
+    now = time.time()
+    with _RESOURCE_PRESSURE_LOCK:
+        if now - _RESOURCE_PRESSURE_CACHE["timestamp"] < 4.0:
+            return dict(_RESOURCE_PRESSURE_CACHE)
+
+    vram_pressure = False
+    reason = ""
+    mem_load_pct: Optional[int] = None
+    external_vram_mb = 0.0
+    own_pid_prefix = f"pid_{os.getpid()}_"
+
+    try:
+        # 1. Dedicated NVIDIA VRAM probe (Windows / Linux)
+        nvsmi = shutil.which("nvidia-smi")
+        if nvsmi:
+            import subprocess
+            try:
+                out = subprocess.check_output(
+                    [nvsmi, "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                    text=True,
+                    timeout=1.5,
+                )
+                for line in out.strip().splitlines():
+                    parts = [p.strip() for p in line.split(",")]
+                    if len(parts) >= 2:
+                        used_mb = float(parts[0])
+                        total_mb = float(parts[1])
+                        if total_mb > 0 and (used_mb / total_mb) >= 0.85:
+                            # Confirm external GPU processes exist if our own host has models loaded
+                            proc_out = subprocess.check_output(
+                                [nvsmi, "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                                text=True,
+                                timeout=1.5,
+                            )
+                            ext_mb = 0.0
+                            for pline in proc_out.strip().splitlines():
+                                pparts = [x.strip() for x in pline.split(",")]
+                                if len(pparts) >= 2 and pparts[0].isdigit() and int(pparts[0]) != os.getpid():
+                                    ext_mb += float(pparts[1])
+                            external_vram_mb = max(external_vram_mb, ext_mb)
+                            if ext_mb >= 512.0 or not memory_manager.get_loaded_models():
+                                vram_pressure = True
+                                reason = "High external VRAM usage"
+                                break
+            except Exception:
+                pass
+
+        # 2. Cross-GPU Windows PDH external GPU Process Memory + RAM load
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", wintypes.DWORD),
+                    ("dwMemoryLoad", wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_uint64),
+                    ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64),
+                    ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64),
+                    ("ullAvailExtendedVirtual", ctypes.c_uint64),
+                ]
+
+            ms = MEMORYSTATUSEX(dwLength=ctypes.sizeof(MEMORYSTATUSEX))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                mem_load_pct = int(ms.dwMemoryLoad)
+                avail_mb = float(ms.ullAvailPhys) / (1024.0 * 1024.0)
+                if mem_load_pct >= 92 and avail_mb < 1536.0:
+                    vram_pressure = True
+                    reason = reason or "Critical system / unified memory pressure"
+
+            if not vram_pressure:
+                try:
+                    pdh = ctypes.windll.pdh
+                    query = ctypes.c_void_p()
+                    counter = ctypes.c_void_p()
+                    if pdh.PdhOpenQueryW(None, None, ctypes.byref(query)) == 0:
+                        try:
+                            if pdh.PdhAddEnglishCounterW(query, r"\GPU Process Memory(*)\Local Usage", None, ctypes.byref(counter)) == 0:
+                                if pdh.PdhCollectQueryData(query) == 0:
+                                    buf_size = wintypes.DWORD(0)
+                                    item_count = wintypes.DWORD(0)
+
+                                    class PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
+                                        _fields_ = [
+                                            ("szName", ctypes.c_wchar_p),
+                                            ("CStatus", wintypes.DWORD),
+                                            ("padding", wintypes.DWORD),
+                                            ("largeValue", ctypes.c_int64),
+                                        ]
+
+                                    pdh.PdhGetFormattedCounterArrayW(counter, 0x00000400, ctypes.byref(buf_size), ctypes.byref(item_count), None)
+                                    if buf_size.value > 0 and item_count.value > 0:
+                                        buf = (ctypes.c_byte * buf_size.value)()
+                                        if pdh.PdhGetFormattedCounterArrayW(counter, 0x00000400, ctypes.byref(buf_size), ctypes.byref(item_count), buf) == 0:
+                                            items = ctypes.cast(buf, ctypes.POINTER(PDH_FMT_COUNTERVALUE_ITEM_W))
+                                            max_proc_mb = 0.0
+                                            sum_ext_mb = 0.0
+                                            for idx in range(item_count.value):
+                                                name = items[idx].szName or ""
+                                                if own_pid_prefix in name:
+                                                    continue
+                                                mb = float(items[idx].largeValue) / (1024.0 * 1024.0)
+                                                if mb > max_proc_mb:
+                                                    max_proc_mb = mb
+                                                if mb >= 128.0:
+                                                    sum_ext_mb += mb
+                                            external_vram_mb = max(external_vram_mb, round(sum_ext_mb, 1))
+                                            if max_proc_mb >= 900.0 or sum_ext_mb >= 2048.0:
+                                                vram_pressure = True
+                                                reason = "Intensive external GPU process detected"
+                        finally:
+                            pdh.PdhCloseQuery(query)
+                except Exception:
+                    pass
+
+        # 3. Linux unified/system memory fallback
+        elif sys.platform.startswith("linux") and not vram_pressure:
+            meminfo = Path("/proc/meminfo")
+            if meminfo.is_file():
+                vals: Dict[str, int] = {}
+                for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        nums = re.findall(r"\d+", v)
+                        if nums:
+                            vals[k.strip()] = int(nums[0])
+                total_kb = vals.get("MemTotal", 0)
+                avail_kb = vals.get("MemAvailable", vals.get("MemFree", 0))
+                if total_kb > 0:
+                    mem_load_pct = int(round((1.0 - (avail_kb / total_kb)) * 100.0))
+                    if (avail_kb / total_kb) < 0.08:
+                        vram_pressure = True
+                        reason = "Critical system / unified memory pressure"
+
+        # 4. macOS unified memory pressure fallback
+        elif sys.platform == "darwin" and not vram_pressure:
+            import subprocess
+            try:
+                out = subprocess.check_output(["memory_pressure", "-Q"], text=True, timeout=1.5)
+                if "critical" in out.lower() or "warning" in out.lower():
+                    vram_pressure = True
+                    reason = "macOS memory pressure detected"
+            except Exception:
+                pass
+    except Exception as exc:
+        log(f"[ResourcePressure] Probe error: {exc}")
+
+    result = {
+        "vram_pressure": bool(vram_pressure),
+        "pressure_reason": reason,
+        "memory_load_percent": mem_load_pct,
+        "external_vram_mb": round(external_vram_mb, 1),
+        "timestamp": now,
+    }
+    with _RESOURCE_PRESSURE_LOCK:
+        _RESOURCE_PRESSURE_CACHE.update(result)
+    return result
+
+
 def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
-    """Detect whether host is plugged in, battery percentage, and charging status."""
+    """Detect whether host is plugged in, battery percentage, charging status, and VRAM/memory pressure."""
     is_plugged = True
     has_battery = False
     pct: Optional[int] = 100
@@ -3505,6 +3679,8 @@ def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
     except Exception as e:
         log(f"Error querying power status: {e}")
 
+    pressure = get_system_resource_pressure()
+
     resp: Dict[str, Any] = {
         'ok': True,
         'type': 'powerStatus',
@@ -3512,7 +3688,11 @@ def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
         'has_battery': has_battery,
         'battery_percent': pct,
         'charging': charging,
-        'source': source
+        'source': source,
+        'vram_pressure': bool(pressure.get('vram_pressure', False)),
+        'pressure_reason': pressure.get('pressure_reason', ''),
+        'memory_load_percent': pressure.get('memory_load_percent'),
+        'external_vram_mb': pressure.get('external_vram_mb', 0.0),
     }
     if request_id:
         resp['requestId'] = request_id

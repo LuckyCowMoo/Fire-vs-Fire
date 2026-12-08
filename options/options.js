@@ -35,6 +35,7 @@ const minTextLengthInput = document.getElementById('minTextLength');
 const pauseOnBatteryInput = document.getElementById('pauseOnBattery');
 const pauseBelowThresholdInput = document.getElementById('pauseBelowThreshold');
 const batteryThresholdSelect = document.getElementById('batteryThreshold');
+const pauseOnVramPressureInput = document.getElementById('pauseOnVramPressure');
 
 let isHostConnected = false;
 let calloutAllowed = false;
@@ -428,7 +429,9 @@ function updateHeaderStatus() {
     }
   } else if (isPowerPaused) {
     runStateEl.classList.add('paused');
-    const reason = (currentPowerStatus && currentPowerStatus.is_plugged_in === false) ? 'On Battery' : 'Low Battery';
+    const reason = (currentPowerStatus && currentPowerStatus.vram_pressure && pauseOnVramPressureInput?.checked)
+      ? 'Intensive Process'
+      : ((currentPowerStatus && currentPowerStatus.is_plugged_in === false) ? 'On Battery' : 'Low Battery');
     runStateTextEl.textContent = `Connected — Paused (${reason})`;
     if (statusLogoEl && ext.runtime?.getURL) {
       statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
@@ -525,10 +528,12 @@ function updatePowerUI(power) {
 
   const pauseOnBattery = pauseOnBatteryInput ? pauseOnBatteryInput.checked : false;
   const pauseBelow = pauseBelowThresholdInput ? pauseBelowThresholdInput.checked : false;
+  const pauseOnVram = pauseOnVramPressureInput ? pauseOnVramPressureInput.checked : false;
   const threshold = parseInt(batteryThresholdSelect ? batteryThresholdSelect.value : '20', 10);
 
   isPowerPaused = (pauseOnBattery && !isPlugged) ||
-                  (pauseBelow && pct != null && pct <= threshold);
+                  (pauseBelow && pct != null && pct <= threshold) ||
+                  (pauseOnVram && Boolean(power.vram_pressure));
 
   updateHeaderStatus();
 }
@@ -2567,6 +2572,7 @@ function writeUiSnapshotCache() {
       pauseOnBattery: Boolean(pauseOnBatteryInput?.checked),
       pauseBelowThreshold: Boolean(pauseBelowThresholdInput?.checked),
       batteryThreshold: String(batteryThresholdSelect?.value || '20'),
+      pauseOnVramPressure: Boolean(pauseOnVramPressureInput?.checked),
       classificationDelay: parseInt(classificationDelayInput?.value || '100', 10) || 100,
       imageCaptureQuality: parseFloat(imageCaptureQualityInput?.value || '1') || 1,
       verboseLogs: Boolean(verboseLogsInput?.checked),
@@ -2623,6 +2629,9 @@ function applySettingsToUI(res, { render = true } = {}) {
   }
   if (batteryThresholdSelect && (typeof res.batteryThreshold === 'number' || typeof res.batteryThreshold === 'string')) {
     batteryThresholdSelect.value = String(res.batteryThreshold);
+  }
+  if (pauseOnVramPressureInput && typeof res.pauseOnVramPressure === 'boolean') {
+    pauseOnVramPressureInput.checked = res.pauseOnVramPressure;
   }
   if (typeof res.classificationDelay === 'number') {
     classificationDelayInput.value = res.classificationDelay;
@@ -2703,6 +2712,7 @@ async function load() {
       'pauseOnBattery',
       'pauseBelowThreshold',
       'batteryThreshold',
+      'pauseOnVramPressure',
       'classificationDelay',
       'imageCaptureQuality',
       'verboseLogs',
@@ -2867,6 +2877,13 @@ if (pauseBelowThresholdInput) {
 if (batteryThresholdSelect) {
   batteryThresholdSelect.addEventListener('change', async () => {
     await saveSetting('batteryThreshold', parseInt(batteryThresholdSelect.value, 10));
+    await refreshPowerStatus();
+  });
+}
+
+if (pauseOnVramPressureInput) {
+  pauseOnVramPressureInput.addEventListener('change', async () => {
+    await saveSetting('pauseOnVramPressure', pauseOnVramPressureInput.checked);
     await refreshPowerStatus();
   });
 }

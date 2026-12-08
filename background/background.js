@@ -1230,14 +1230,16 @@ Promise.all([
 let powerSettings = {
   pauseOnBattery: false,
   pauseBelowThreshold: false,
-  batteryThreshold: 20
+  batteryThreshold: 20,
+  pauseOnVramPressure: false
 };
 
-ext.storage.local.get(['pauseOnBattery', 'pauseBelowThreshold', 'batteryThreshold']).then((res) => {
+ext.storage.local.get(['pauseOnBattery', 'pauseBelowThreshold', 'batteryThreshold', 'pauseOnVramPressure']).then((res) => {
   if (res) {
     if (typeof res.pauseOnBattery === 'boolean') powerSettings.pauseOnBattery = res.pauseOnBattery;
     if (typeof res.pauseBelowThreshold === 'boolean') powerSettings.pauseBelowThreshold = res.pauseBelowThreshold;
     if (typeof res.batteryThreshold === 'number') powerSettings.batteryThreshold = res.batteryThreshold;
+    if (typeof res.pauseOnVramPressure === 'boolean') powerSettings.pauseOnVramPressure = res.pauseOnVramPressure;
   }
 }).catch(() => {});
 
@@ -1255,6 +1257,7 @@ ext.storage.onChanged.addListener((changes, area) => {
     if (changes.pauseOnBattery) powerSettings.pauseOnBattery = Boolean(changes.pauseOnBattery.newValue);
     if (changes.pauseBelowThreshold) powerSettings.pauseBelowThreshold = Boolean(changes.pauseBelowThreshold.newValue);
     if (changes.batteryThreshold) powerSettings.batteryThreshold = Number(changes.batteryThreshold.newValue);
+    if (changes.pauseOnVramPressure) powerSettings.pauseOnVramPressure = Boolean(changes.pauseOnVramPressure.newValue);
     if (changes.communityReportingEnabled || changes.communityHfUsername) {
       syncCommunityReportContextMenu().catch(() => {});
     }
@@ -1267,8 +1270,12 @@ let cachedPowerStatus = {
   has_battery: false,
   battery_percent: 100,
   charging: false,
+  vram_pressure: false,
+  pressure_reason: '',
   timestamp: 0
 };
+
+let lastVramAutoUnloadedAt = 0;
 
 async function getSystemPowerStatus() {
   const now = Date.now();
@@ -1276,45 +1283,61 @@ async function getSystemPowerStatus() {
     return cachedPowerStatus;
   }
 
-  // 1. Browser API check if available
+  let batterySnap = null;
   if (typeof navigator !== 'undefined' && typeof navigator.getBattery === 'function') {
     try {
       const b = await navigator.getBattery();
-      cachedPowerStatus = {
+      batterySnap = {
         ok: true,
         is_plugged_in: Boolean(b.charging),
         has_battery: true,
         battery_percent: Math.round(b.level * 100),
         charging: Boolean(b.charging),
+        vram_pressure: false,
+        pressure_reason: '',
         source: 'browser_api',
         timestamp: now
       };
-      return cachedPowerStatus;
     } catch (_) {}
   }
 
-  // 2. Fallback to Native Host (Windows / Linux power detection)
+  if (batterySnap && !powerSettings.pauseOnVramPressure) {
+    cachedPowerStatus = batterySnap;
+    return cachedPowerStatus;
+  }
+
+  // Native Host check (provides power on desktop/Firefox AND external VRAM/memory pressure)
   try {
     const res = await sendToNative({ type: 'getPowerStatus', requestId: makeRequestId() }, { timeoutMs: 3000 });
     if (res && res.ok) {
+      const vramPressure = Boolean(res.vram_pressure);
+      if (vramPressure && powerSettings.pauseOnVramPressure && (now - lastVramAutoUnloadedAt) > 10000) {
+        lastVramAutoUnloadedAt = now;
+        cancelAllNativeWork({ unloadModels: true });
+      }
       cachedPowerStatus = {
         ok: true,
-        is_plugged_in: res.is_plugged_in !== false,
-        has_battery: Boolean(res.has_battery),
-        battery_percent: typeof res.battery_percent === 'number' ? res.battery_percent : 100,
-        charging: Boolean(res.charging),
-        source: res.source || 'native_host',
+        is_plugged_in: batterySnap ? batterySnap.is_plugged_in : (res.is_plugged_in !== false),
+        has_battery: batterySnap ? batterySnap.has_battery : Boolean(res.has_battery),
+        battery_percent: batterySnap ? batterySnap.battery_percent : (typeof res.battery_percent === 'number' ? res.battery_percent : 100),
+        charging: batterySnap ? batterySnap.charging : Boolean(res.charging),
+        vram_pressure: vramPressure,
+        pressure_reason: res.pressure_reason || '',
+        source: batterySnap ? `${batterySnap.source}+${res.source || 'native_host'}` : (res.source || 'native_host'),
         timestamp: now
       };
       return cachedPowerStatus;
     }
   } catch (_) {}
 
+  if (batterySnap) {
+    cachedPowerStatus = batterySnap;
+  }
   return cachedPowerStatus;
 }
 
 async function isPowerPolicyPaused() {
-  if (!powerSettings.pauseOnBattery && !powerSettings.pauseBelowThreshold) {
+  if (!powerSettings.pauseOnBattery && !powerSettings.pauseBelowThreshold && !powerSettings.pauseOnVramPressure) {
     return false;
   }
   const power = await getSystemPowerStatus();
@@ -1322,6 +1345,9 @@ async function isPowerPolicyPaused() {
     return true;
   }
   if (powerSettings.pauseBelowThreshold && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) {
+    return true;
+  }
+  if (powerSettings.pauseOnVramPressure && power.vram_pressure) {
     return true;
   }
   return false;
@@ -2199,7 +2225,8 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'GET_ACTIVITY_STATUS') {
     getSystemPowerStatus().then((power) => {
       const isPaused = (powerSettings.pauseOnBattery && !power.is_plugged_in) ||
-                       (powerSettings.pauseBelowThreshold && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold);
+                       (powerSettings.pauseBelowThreshold && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) ||
+                       (powerSettings.pauseOnVramPressure && Boolean(power.vram_pressure));
       sendResponse({
         ok: true,
         masterEnabled,

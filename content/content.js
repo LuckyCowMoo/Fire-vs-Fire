@@ -112,6 +112,7 @@ let lastEnsembleSignature = null;
 let lastEnsembleStyleSignature = null;
 let ensembleByIdCache = null;
 let seenTextContent = new Set();
+let textItemFullContent = new Map(); // itemId -> full normalized text section for community reporting
 let hoverPointerHandler = null;
 let hoverScrollHandler = null;
 let hoverMouseLeaveHandler = null;
@@ -540,6 +541,7 @@ function pruneItemResults() {
   for (const itemId of itemResults.keys()) {
     if (!elementMap.has(itemId)) {
       itemResults.delete(itemId);
+      textItemFullContent.delete(itemId);
       if (itemId.startsWith('http')) seenImageUrls.delete(itemId);
       if (itemResults.size <= MAX_ITEM_RESULTS) return;
     }
@@ -548,6 +550,7 @@ function pruneItemResults() {
   while (itemResults.size > MAX_ITEM_RESULTS) {
     const oldest = itemResults.keys().next().value;
     itemResults.delete(oldest);
+    textItemFullContent.delete(oldest);
     if (typeof oldest === 'string' && oldest.startsWith('http')) {
       seenImageUrls.delete(oldest);
     }
@@ -1308,6 +1311,7 @@ function dispatchSingleImageItem(imgObj, modelConfig) {
 function dispatchSingleTextItem(section, modelConfig) {
   if (!section || !section.text) return;
   const itemId = section.text.substring(0, 500);
+  textItemFullContent.set(itemId, section.text);
   const elements = Array.isArray(section.elements) && section.elements.length
     ? section.elements
     : [section.element];
@@ -2311,6 +2315,9 @@ function processImageElement(el, isLazy = false, supersededIds = null) {
 
   const src = el.currentSrc || el.src || el.getAttribute('src') || '';
   const prevTrackedId = elementToItemId.get(el);
+  if (isHoverPreviewOverlayImage(el, src)) {
+    return null;
+  }
   if (processedImages.has(el)) {
     if (src && prevTrackedId && !isSameResponsiveImageAsset(prevTrackedId, src, el)) {
       const preserve = hasActiveAiVisuals(el, prevTrackedId);
@@ -3395,10 +3402,120 @@ let lastContextMenuTarget = null;
 let lastContextMenuPoint = null;
 let lastContextMenuResolvedImage = null;
 let lastContextMenuResolvedText = null;
+let lastContextMenuCandidates = [];
 
-function scoreCandidateImage(img, x, y, zRank = 0) {
-  if (!img || !img.isConnected || img.tagName?.toLowerCase() !== 'img') return -Infinity;
+const REPORT_MEDIA_CARD_SELECTOR = [
+  'ytd-thumbnail',
+  'yt-thumbnail-view-model',
+  'yt-image',
+  'ytd-rich-item-renderer',
+  'ytd-video-renderer',
+  'ytd-compact-video-renderer',
+  'ytd-grid-video-renderer',
+  'ytd-reel-item-renderer',
+  'ytd-playlist-panel-video-renderer',
+  'yt-lockup-view-model',
+  'article',
+  'figure',
+  'picture',
+  '[role="article"]',
+  '[role="link"]',
+  '[class*="thumbnail"]',
+  '[class*="media"]',
+  '[data-testid*="media"]',
+  '[data-testid*="video"]'
+].join(', ');
+
+const REPORT_TIGHT_MEDIA_SELECTOR = [
+  'ytd-thumbnail',
+  'yt-thumbnail-view-model',
+  'yt-image',
+  'picture',
+  'figure',
+  '[class*="thumbnail"]',
+  '[data-testid*="videoPlayer"]',
+  '[data-testid*="media"]'
+].join(', ');
+
+function isHoverPreviewOverlayImage(img, srcOverride = null) {
+  if (!img || img.tagName?.toLowerCase() !== 'img') return false;
+  const src = String(srcOverride ?? img.currentSrc ?? img.src ?? img.getAttribute?.('src') ?? '').toLowerCase();
+
+  if (typeof img.closest === 'function') {
+    if (img.closest('#video-preview, ytd-video-preview, ytd-moving-thumbnail-renderer, #mouseover-overlay, [class*="video-preview"], [data-testid*="video-preview"]')) {
+      return true;
+    }
+  }
+
+  if (
+    src.includes('/an_webp/') ||
+    /\/sb\d*\//i.test(src) ||
+    src.includes('storyboard') ||
+    (src.includes('ytimg.com/') && (src.includes('mqdefault_6s') || src.includes('hqdefault_custom')))
+  ) {
+    return true;
+  }
+
+  // Universal fallback: an untracked image layered inside a card alongside an active <video>
+  // when another tracked/classified thumbnail already exists for that card.
+  if (!elementToItemId.has(img) && typeof img.closest === 'function') {
+    const card = img.closest(REPORT_MEDIA_CARD_SELECTOR);
+    if (card) {
+      const video = card.querySelector('video');
+      const videoActive = Boolean(video && (!video.paused || video.currentTime > 0 || video.readyState >= 2 || video.currentSrc || video.src));
+      if (videoActive) {
+        const cardImgs = card.querySelectorAll('img');
+        for (let i = 0; i < cardImgs.length; i++) {
+          const sibling = cardImgs[i];
+          if (sibling !== img && (elementToItemId.has(sibling) || processedImages.has(sibling))) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function rectContainsOrNearPoint(rect, x, y, margin = 8) {
+  if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+  return x >= rect.left - margin && x <= rect.right + margin && y >= rect.top - margin && y <= rect.bottom + margin;
+}
+
+function getEffectiveImageHitRect(img) {
+  if (!img || !img.isConnected) return null;
   const rect = typeof img.getBoundingClientRect === 'function' ? img.getBoundingClientRect() : null;
+  if (rect && rect.width >= 16 && rect.height >= 16) {
+    return rect;
+  }
+  if (typeof img.closest === 'function') {
+    const tightWrap = img.closest(REPORT_TIGHT_MEDIA_SELECTOR);
+    if (tightWrap) {
+      const tr = tightWrap.getBoundingClientRect();
+      if (tr && tr.width >= 16 && tr.height >= 16) return tr;
+    }
+    const card = img.closest(REPORT_MEDIA_CARD_SELECTOR);
+    if (card) {
+      const video = card.querySelector('video');
+      if (video) {
+        const vr = video.getBoundingClientRect();
+        if (vr && vr.width >= 16 && vr.height >= 16) return vr;
+      }
+      const cr = card.getBoundingClientRect();
+      if (cr && cr.width >= 16 && cr.height >= 16) return cr;
+    }
+  }
+  return rect;
+}
+
+function scoreCandidateImage(img, x, y, zRank = 0, options = {}) {
+  const allowHidden = Boolean(options && options.allowHidden);
+  if (!img || !img.isConnected || img.tagName?.toLowerCase() !== 'img') return -Infinity;
+  if (typeof img.closest === 'function' && img.closest('#fvf-community-report-backdrop')) return -Infinity;
+  const rect = allowHidden
+    ? getEffectiveImageHitRect(img)
+    : (typeof img.getBoundingClientRect === 'function' ? img.getBoundingClientRect() : null);
   if (!rect) return -Infinity;
 
   const natW = img.naturalWidth || 0;
@@ -3409,7 +3526,7 @@ function scoreCandidateImage(img, x, y, zRank = 0) {
   // 1. Invisible or zero-size images / 1x1 tracking pixels
   if (w <= 0 || h <= 0) return -Infinity;
   if (natW === 1 && natH === 1) return -Infinity;
-  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+  if (!allowHidden && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
     try {
       const cs = window.getComputedStyle(img);
       const isTransparent = parseFloat(cs.opacity || '1') === 0;
@@ -3421,6 +3538,10 @@ function scoreCandidateImage(img, x, y, zRank = 0) {
   }
 
   let score = 0;
+
+  if (isHoverPreviewOverlayImage(img)) {
+    score -= 1200;
+  }
 
   // 2. Point containment
   const containsX = rect.left <= x && x <= rect.right;
@@ -3685,6 +3806,7 @@ document.addEventListener('contextmenu', (evt) => {
   lastContextMenuTarget = evt.target;
   const resolvedImg = findTargetImageFromPoint(evt.clientX, evt.clientY, evt.target);
   lastContextMenuResolvedImage = resolvedImg;
+  lastContextMenuCandidates = collectReportCandidates(evt.clientX, evt.clientY, evt.target, null);
 
   if (resolvedImg) {
     const hasVisibleAiStyling = resolvedImg.classList.contains('ai-detected');
@@ -4525,6 +4647,7 @@ function resetState() {
   clearAllStreamingTextElements();
   elementClassifiedMeta = new WeakMap();
   seenTextContent.clear();
+  textItemFullContent.clear();
   seenImageUrls.clear();
   itemResults.clear();
   pendingItemIds.clear();
@@ -4538,6 +4661,7 @@ function resetState() {
   lastContextMenuPoint = null;
   lastContextMenuResolvedImage = null;
   lastContextMenuResolvedText = null;
+  lastContextMenuCandidates = [];
   updateHoverHandlerAttachment();
 }
 
@@ -4612,59 +4736,328 @@ if (ext && ext.storage && ext.storage.onChanged) {
 // OPT-IN NON-ANONYMOUS COMMUNITY MISCLASSIFICATION REPORT MODAL
 // ============================================================================
 
+function getResolvedReportImageSrc(imgEl, fallbackSrcUrl = '') {
+  if (imgEl && imgEl.dataset && imgEl.dataset.fvfShowingReplacement === '1' && imgEl.dataset.fvfOriginalSrc) {
+    return imgEl.dataset.fvfOriginalSrc;
+  }
+  const trackedId = imgEl ? elementToItemId.get(imgEl) : '';
+  if (trackedId && itemResults.get(trackedId)?.modality === 'image') {
+    return trackedId;
+  }
+  const elSrc = imgEl ? (imgEl.dataset?.fvfOriginalSrc || imgEl.currentSrc || imgEl.src || '') : '';
+  if (elSrc && imgEl && !isHoverPreviewOverlayImage(imgEl, elSrc)) {
+    return elSrc;
+  }
+  if (trackedId) return trackedId;
+  return fallbackSrcUrl || elSrc || '';
+}
+
 function findReportTargetImageElement(srcUrl) {
-  // 1. Check lastContextMenuResolvedImage (from positional detection on contextmenu)
-  if (lastContextMenuResolvedImage && lastContextMenuResolvedImage.isConnected) {
-    if (!srcUrl || lastContextMenuResolvedImage.currentSrc === srcUrl || lastContextMenuResolvedImage.src === srcUrl) {
-      return lastContextMenuResolvedImage;
+  if (lastContextMenuPoint) {
+    const candidates = findReportImageCandidates(lastContextMenuPoint.x, lastContextMenuPoint.y, lastContextMenuTarget, srcUrl);
+    if (candidates.length > 0) {
+      return candidates[0].el;
     }
-    if (lastContextMenuPoint) {
-      const r = lastContextMenuResolvedImage.getBoundingClientRect();
-      if (lastContextMenuPoint.x >= r.left - 4 && lastContextMenuPoint.x <= r.right + 4 &&
-          lastContextMenuPoint.y >= r.top - 4 && lastContextMenuPoint.y <= r.bottom + 4) {
-        return lastContextMenuResolvedImage;
+  }
+  if (lastContextMenuResolvedImage && lastContextMenuResolvedImage.isConnected && !isHoverPreviewOverlayImage(lastContextMenuResolvedImage)) {
+    return lastContextMenuResolvedImage;
+  }
+  if (srcUrl) {
+    const imgs = Array.from(document.querySelectorAll('img'));
+    const match = imgs.find((im) => (im.currentSrc === srcUrl || im.src === srcUrl) && !isHoverPreviewOverlayImage(im));
+    if (match) return match;
+  }
+  if (currentHoverEl && currentHoverEl.isConnected && currentHoverEl.tagName?.toLowerCase() === 'img' && !isHoverPreviewOverlayImage(currentHoverEl)) {
+    return currentHoverEl;
+  }
+  return null;
+}
+
+function findReportImageCandidates(x, y, directTarget, srcUrl) {
+  const hasCoords = typeof x === 'number' && typeof y === 'number' && !(x === 0 && y === 0 && (!directTarget || directTarget === document.body));
+  const scoredByImg = new Map();
+
+  const registerImg = (img, zRank, allowHidden) => {
+    if (!img || !img.isConnected || img.tagName?.toLowerCase() !== 'img') return;
+    if (typeof img.closest === 'function' && img.closest('#fvf-community-report-backdrop')) return;
+    let score = hasCoords
+      ? scoreCandidateImage(img, x, y, zRank, { allowHidden })
+      : 100;
+    if (!Number.isFinite(score) || score <= -500) return;
+
+    const trackedId = elementToItemId.get(img);
+    const trackedEntry = trackedId ? itemResults.get(trackedId) : null;
+    if (trackedEntry && trackedEntry.modality === 'image') {
+      score += 450; // Prefer thumbnails FvF actually classified
+    }
+    if (img.classList && img.classList.contains('ai-detected')) {
+      score += 200;
+    }
+
+    const prev = scoredByImg.get(img);
+    if (prev === undefined || score > prev) {
+      scoredByImg.set(img, score);
+    }
+  };
+
+  // Plan 2 (Universal Geometry & Card-Container Hit-Testing):
+  // Test all FvF-tracked images and their tight media/video wrappers against (x, y),
+  // even when covered by <video> or hidden/faded out during hover autoplay.
+  if (hasCoords) {
+    for (const [itemId, entry] of elementMap.entries()) {
+      const res = itemResults.get(itemId);
+      const isImageTracked = (res && res.modality === 'image') || pendingItemIds.has(itemId);
+      if (!isImageTracked) continue;
+      if (entry instanceof Set) {
+        for (const el of entry) {
+          if (el && el.tagName?.toLowerCase() === 'img') {
+            registerImg(el, 0, true);
+          }
+        }
+      } else if (entry && entry.tagName?.toLowerCase() === 'img') {
+        registerImg(entry, 0, true);
       }
     }
   }
 
-  // 2. Re-run positional detection from lastContextMenuPoint if available
-  if (lastContextMenuPoint) {
-    const hitImg = findTargetImageFromPoint(lastContextMenuPoint.x, lastContextMenuPoint.y, lastContextMenuTarget);
-    if (hitImg) {
-      lastContextMenuResolvedImage = hitImg;
-      return hitImg;
+  // Visible DOM stack at (x, y) for unclassified (false negative) images
+  if (hasCoords && typeof document.elementsFromPoint === 'function') {
+    let elements = [];
+    try {
+      elements = document.elementsFromPoint(x, y) || [];
+    } catch (_) {}
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      if (!el || !el.isConnected) continue;
+      if (el.tagName?.toLowerCase() === 'img') {
+        registerImg(el, i, false);
+      } else if (el.querySelectorAll) {
+        const imgs = el.querySelectorAll('img');
+        for (let j = 0; j < imgs.length; j++) {
+          const im = imgs[j];
+          const r = getEffectiveImageHitRect(im);
+          if (rectContainsOrNearPoint(r, x, y, 8)) {
+            // Allow hidden tracked siblings inside a hovered card (e.g., behind <video>)
+            const isTracked = elementToItemId.has(im) || processedImages.has(im);
+            registerImg(im, i + 1, isTracked);
+          }
+        }
+      }
     }
   }
 
-  // 3. Exact URL match in document if srcUrl is provided
-  if (srcUrl) {
-    const imgs = Array.from(document.querySelectorAll('img'));
-    const match = imgs.find((im) => im.currentSrc === srcUrl || im.src === srcUrl);
-    if (match) return match;
-  }
-
-  // 4. Current hovered element from pointer tracking
   if (currentHoverEl && currentHoverEl.isConnected && currentHoverEl.tagName?.toLowerCase() === 'img') {
-    return currentHoverEl;
+    const r = getEffectiveImageHitRect(currentHoverEl);
+    if (!hasCoords || rectContainsOrNearPoint(r, x, y, 8)) {
+      registerImg(currentHoverEl, 0, true);
+    }
   }
 
-  // 5. Fallback to lastContextMenuTarget
-  if (lastContextMenuTarget && lastContextMenuTarget.isConnected) {
-    if (lastContextMenuTarget.tagName?.toLowerCase() === 'img') return lastContextMenuTarget;
-    const sub = lastContextMenuTarget.querySelector?.('img');
-    if (sub) return sub;
+  if (directTarget && directTarget.isConnected) {
+    if (directTarget.tagName?.toLowerCase() === 'img') {
+      registerImg(directTarget, 0, false);
+    } else if (typeof directTarget.closest === 'function') {
+      const card = directTarget.closest(REPORT_MEDIA_CARD_SELECTOR);
+      if (card) {
+        const imgs = card.querySelectorAll('img');
+        for (let i = 0; i < imgs.length; i++) {
+          const im = imgs[i];
+          const r = getEffectiveImageHitRect(im);
+          if (!hasCoords || rectContainsOrNearPoint(r, x, y, 8)) {
+            registerImg(im, 2, elementToItemId.has(im) || processedImages.has(im));
+          }
+        }
+      }
+    }
   }
 
-  return null;
+  if (scoredByImg.size === 0 && srcUrl) {
+    const imgs = Array.from(document.querySelectorAll('img'));
+    const match = imgs.find((im) => (im.currentSrc === srcUrl || im.src === srcUrl) && !isHoverPreviewOverlayImage(im));
+    if (match) scoredByImg.set(match, 100);
+  }
+
+  const sorted = Array.from(scoredByImg.entries())
+    .sort((a, b) => b[1] - a[1]);
+
+  // Filter out hover-preview overlays whenever a real classified/static thumbnail exists
+  const hasRealThumbnail = sorted.some(([im]) => !isHoverPreviewOverlayImage(im));
+  const filtered = hasRealThumbnail
+    ? sorted.filter(([im]) => !isHoverPreviewOverlayImage(im))
+    : sorted;
+
+  const deduped = [];
+  const seenSrcs = new Set();
+  for (const [img, score] of filtered) {
+    const resolvedSrc = getResolvedReportImageSrc(img, srcUrl);
+    if (!resolvedSrc || seenSrcs.has(resolvedSrc)) continue;
+    seenSrcs.add(resolvedSrc);
+    deduped.push({
+      kind: 'image',
+      el: img,
+      src: resolvedSrc,
+      score,
+      summary: extractImageClassificationSummary(img, resolvedSrc)
+    });
+    if (deduped.length >= 3) break;
+  }
+
+  // Only keep multiple image candidates if they are distinct large overlapping images (avoid avatar+thumbnail clutter)
+  if (deduped.length > 1) {
+    const top = deduped[0];
+    return [
+      top,
+      ...deduped.slice(1).filter((cand) => {
+        const r = getEffectiveImageHitRect(cand.el);
+        const minSide = r ? Math.min(r.width, r.height) : 0;
+        return minSide >= 64 && cand.score >= top.score - 450;
+      })
+    ];
+  }
+
+  return deduped;
 }
 
-function extractImageClassificationSummary(imgEl, srcUrl) {
-  const itemId = (imgEl && elementToItemId.get(imgEl)) || (imgEl && (imgEl.currentSrc || imgEl.src)) || srcUrl || '';
-  const entry = itemId ? itemResults.get(itemId) : null;
-  let modelId = 'fvf_heimdall04_b';
-  let modelName = 'FvF Heimdall';
+function getNormalizedTextFromElement(el) {
+  if (!el) return '';
+  const trackedId = elementToItemId.get(el);
+  if (trackedId && textItemFullContent.has(trackedId)) {
+    return textItemFullContent.get(trackedId) || '';
+  }
+  const normalized = typeof TU.normalizeElementText === 'function'
+    ? TU.normalizeElementText(el)
+    : String(el.textContent || '').replace(/\s+/g, ' ').trim();
+  return normalized;
+}
+
+function findReportTextCandidates(x, y, directTarget) {
+  const hasCoords = typeof x === 'number' && typeof y === 'number' && !(x === 0 && y === 0 && (!directTarget || directTarget === document.body));
+  const candidates = [];
+  const seenKeys = new Set();
+
+  const pushTextCandidate = (text, el, itemIdOverride = null, score = 100) => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length < 10) return;
+    const key = clean.substring(0, 500);
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const summary = extractTextClassificationSummary(el, key);
+    const isClassified = summary.modelScore !== null || summary.wasFlagged;
+    // Ignore tiny unclassified UI labels/timestamps unless user explicitly selected text or element is >= 20 chars
+    if (!isClassified && itemIdOverride !== '__selection__' && clean.length < 20) return;
+    candidates.push({
+      kind: 'text',
+      el: el || null,
+      itemId: itemIdOverride === '__selection__' ? key : (itemIdOverride || (el && elementToItemId.get(el)) || key),
+      text: clean,
+      score: score + (isClassified ? 300 : 0) + (summary.wasFlagged ? 150 : 0),
+      summary
+    });
+  };
+
+  // 0. Active non-empty text selection by the user
+  try {
+    const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
+    const selStr = sel ? String(sel.toString() || '').trim() : '';
+    if (selStr.length >= 10) {
+      let anchorEl = sel.anchorNode ? (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement) : null;
+      if (anchorEl && typeof anchorEl.closest === 'function' && anchorEl.closest('#fvf-community-report-backdrop')) {
+        anchorEl = null;
+      }
+      if (anchorEl || selStr.length >= 20) {
+        pushTextCandidate(selStr, anchorEl, '__selection__', 500);
+      }
+    }
+  } catch (_) {}
+
+  // 1. Tracked text elements whose bounding box contains (x, y)
+  if (hasCoords) {
+    for (const [itemId, entry] of elementMap.entries()) {
+      const res = itemResults.get(itemId);
+      const isTextTracked = (res && res.modality === 'text') || textItemFullContent.has(itemId);
+      if (!isTextTracked) continue;
+      const els = entry instanceof Set ? Array.from(entry) : [entry];
+      for (const el of els) {
+        if (!el || !el.isConnected) continue;
+        if (typeof el.closest === 'function' && el.closest('#fvf-community-report-backdrop')) continue;
+        const r = el.getBoundingClientRect();
+        if (rectContainsOrNearPoint(r, x, y, 4)) {
+          const fullText = textItemFullContent.get(itemId) || getNormalizedTextFromElement(el);
+          pushTextCandidate(fullText, el, itemId, 420);
+          break;
+        }
+      }
+    }
+  }
+
+  // 2. DOM elements at (x, y) (flagged text or standard text tags / comment blocks)
+  let elements = [];
+  if (hasCoords && typeof document.elementsFromPoint === 'function') {
+    try {
+      elements = document.elementsFromPoint(x, y) || [];
+    } catch (_) {}
+  }
+  if (directTarget && !elements.includes(directTarget)) {
+    elements.unshift(directTarget);
+  }
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (!el || !el.isConnected) continue;
+    if (typeof el.closest === 'function' && el.closest('#fvf-community-report-backdrop')) continue;
+
+    // Never extract random UI text when hovering a video preview overlay container
+    if (typeof el.closest === 'function' && el.closest('#video-preview, ytd-video-preview, #mouseover-overlay')) {
+      continue;
+    }
+
+    const flaggedAncestor = (el.classList && el.classList.contains('ai-detected-text'))
+      ? el
+      : (typeof el.closest === 'function' ? el.closest('.ai-detected-text') : null);
+    if (flaggedAncestor) {
+      const txt = getNormalizedTextFromElement(flaggedAncestor);
+      pushTextCandidate(txt, flaggedAncestor, elementToItemId.get(flaggedAncestor) || null, 380 - i * 5);
+      continue;
+    }
+
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (typeof TU.isTextTagName === 'function' && TU.isTextTagName(tag)) {
+      const txt = getNormalizedTextFromElement(el);
+      pushTextCandidate(txt, el, elementToItemId.get(el) || null, 240 - i * 5);
+      continue;
+    }
+
+    if (typeof el.closest === 'function') {
+      const textAncestor = el.closest('p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, [data-testid="tweetText"], shreddit-comment, ytd-comment-renderer, ytd-expander');
+      if (textAncestor && !textAncestor.closest('#fvf-community-report-backdrop')) {
+        const r = textAncestor.getBoundingClientRect();
+        if (!hasCoords || rectContainsOrNearPoint(r, x, y, 4)) {
+          const txt = getNormalizedTextFromElement(textAncestor);
+          pushTextCandidate(txt, textAncestor, elementToItemId.get(textAncestor) || null, 220 - i * 5);
+        }
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.slice(0, 2);
+}
+
+function collectReportCandidates(x, y, directTarget, srcUrl) {
+  const imageCandidates = findReportImageCandidates(x, y, directTarget, srcUrl);
+  const textCandidates = findReportTextCandidates(x, y, directTarget);
+
+  // Merge keeping top distinct targets; when both image and text exist under the cursor,
+  // both are returned so Slide 1 asks the user to clarify.
+  const combined = [...imageCandidates, ...textCandidates];
+  combined.sort((a, b) => b.score - a.score);
+  return combined;
+}
+
+function extractClassificationSummaryFromResult(entry, wasFlagged, defaultModelId, defaultModelName) {
+  let modelId = defaultModelId;
+  let modelName = defaultModelName;
   let modelScore = null;
-  let wasFlagged = Boolean(imgEl && imgEl.classList && imgEl.classList.contains('ai-detected'));
 
   if (entry && entry.ensembles && typeof entry.ensembles === 'object') {
     const entries = Object.entries(entry.ensembles);
@@ -4678,7 +5071,7 @@ function extractImageClassificationSummary(imgEl, srcUrl) {
         if (clfs.length > 0) {
           const [bestCid, bestCInfo] = clfs[0];
           modelId = bestCid || ensId;
-          modelName = bestCInfo?.model_name || bestCid || 'FvF Heimdall';
+          modelName = bestCInfo?.model_name || bestCid || defaultModelName;
           if (typeof bestCInfo?.score === 'number') modelScore = bestCInfo.score;
         } else {
           modelId = ensId;
@@ -4689,6 +5082,20 @@ function extractImageClassificationSummary(imgEl, srcUrl) {
   }
 
   return { modelId, modelName, modelScore, wasFlagged };
+}
+
+function extractImageClassificationSummary(imgEl, srcUrl) {
+  const itemId = (imgEl && elementToItemId.get(imgEl)) || (imgEl && (imgEl.dataset?.fvfOriginalSrc || imgEl.currentSrc || imgEl.src)) || srcUrl || '';
+  const entry = itemId ? itemResults.get(itemId) : null;
+  const wasFlagged = Boolean(imgEl && imgEl.classList && imgEl.classList.contains('ai-detected'));
+  return extractClassificationSummaryFromResult(entry, wasFlagged, 'fvf_heimdall04_b', 'FvF Heimdall');
+}
+
+function extractTextClassificationSummary(textEl, itemIdFallback) {
+  const itemId = (textEl && elementToItemId.get(textEl)) || itemIdFallback || '';
+  const entry = itemId ? itemResults.get(itemId) : null;
+  const wasFlagged = Boolean(textEl && textEl.classList && textEl.classList.contains('ai-detected-text'));
+  return extractClassificationSummaryFromResult(entry, wasFlagged, 'fvf_mimir_03_b', 'FvF Mimir');
 }
 
 function tryExtractCleanCanvasJpegDataUrl(imgEl, maxDim = 1024, quality = 0.92) {
@@ -4729,12 +5136,38 @@ async function openCommunityReportModal(srcUrl) {
   const existing = document.getElementById('fvf-community-report-backdrop');
   if (existing) existing.remove();
 
-  const imgEl = findReportTargetImageElement(srcUrl);
-  const origForReplaced = imgEl && imgEl.dataset && imgEl.dataset.fvfShowingReplacement === '1'
-    ? (imgEl.dataset.fvfOriginalSrc || '')
-    : '';
-  const resolvedSrc = origForReplaced || srcUrl || (imgEl && (imgEl.dataset?.fvfOriginalSrc || imgEl.currentSrc || imgEl.src)) || '';
-  const summary = extractImageClassificationSummary(imgEl, resolvedSrc);
+  let candidates = lastContextMenuPoint
+    ? collectReportCandidates(lastContextMenuPoint.x, lastContextMenuPoint.y, lastContextMenuTarget, srcUrl)
+    : [];
+  if (candidates.length === 0 && Array.isArray(lastContextMenuCandidates) && lastContextMenuCandidates.length > 0) {
+    candidates = lastContextMenuCandidates.filter((c) => !c.el || c.el.isConnected);
+  }
+  if (candidates.length === 0) {
+    const fallbackImg = findReportTargetImageElement(srcUrl);
+    const fallbackSrc = fallbackImg ? getResolvedReportImageSrc(fallbackImg, srcUrl) : (srcUrl || '');
+    if (fallbackSrc) {
+      candidates = [{
+        kind: 'image',
+        el: fallbackImg,
+        src: fallbackSrc,
+        score: 100,
+        summary: extractImageClassificationSummary(fallbackImg, fallbackSrc)
+      }];
+    }
+  } else if (srcUrl && !candidates.some((c) => c.kind === 'image')) {
+    const imgs = Array.from(document.querySelectorAll('img'));
+    const match = imgs.find((im) => (im.currentSrc === srcUrl || im.src === srcUrl) && !isHoverPreviewOverlayImage(im));
+    if (match) {
+      const resolved = getResolvedReportImageSrc(match, srcUrl);
+      candidates.unshift({
+        kind: 'image',
+        el: match,
+        src: resolved,
+        score: 100,
+        summary: extractImageClassificationSummary(match, resolved)
+      });
+    }
+  }
 
   const backdrop = document.createElement('div');
   backdrop.id = 'fvf-community-report-backdrop';
@@ -4744,19 +5177,27 @@ async function openCommunityReportModal(srcUrl) {
   modal.className = 'fvf-report-modal';
   modal.innerHTML = `
     <div class="fvf-report-header">
-      <h3 class="fvf-report-title">Report Incorrect Classification</h3>
+      <div class="fvf-report-header-left">
+        <button type="button" class="fvf-report-back" id="fvf-report-back-btn" hidden>← Back</button>
+        <h3 class="fvf-report-title" id="fvf-report-title-el">Report Incorrect Classification</h3>
+      </div>
       <button type="button" class="fvf-report-close" id="fvf-report-close-btn" aria-label="Close">✕</button>
     </div>
-    <div id="fvf-report-body" class="fvf-report-status">Loading image…</div>
+    <div id="fvf-report-body"></div>
   `;
   backdrop.appendChild(modal);
   document.documentElement.appendChild(backdrop);
 
+  const titleEl = modal.querySelector('#fvf-report-title-el');
+  const backBtn = modal.querySelector('#fvf-report-back-btn');
+  const bodyEl = modal.querySelector('#fvf-report-body');
+
   let activeProgressListener = null;
   let activeProgressTimer = null;
   let autoCloseTimer = null;
+  let renderSeq = 0;
 
-  const closeModal = () => {
+  const clearTimersAndListeners = () => {
     if (autoCloseTimer) {
       clearTimeout(autoCloseTimer);
       autoCloseTimer = null;
@@ -4769,6 +5210,10 @@ async function openCommunityReportModal(srcUrl) {
       try { ext.runtime.onMessage.removeListener(activeProgressListener); } catch (_) {}
       activeProgressListener = null;
     }
+  };
+
+  const closeModal = () => {
+    clearTimersAndListeners();
     document.removeEventListener('keydown', onKeyDown, true);
     backdrop.remove();
   };
@@ -4785,162 +5230,98 @@ async function openCommunityReportModal(srcUrl) {
   });
   modal.querySelector('#fvf-report-close-btn')?.addEventListener('click', closeModal);
 
-  const bodyEl = modal.querySelector('#fvf-report-body');
-  if (!resolvedSrc) {
-    bodyEl.textContent = 'Could not locate an image under the cursor to report.';
+  const showCenterMessage = (text, withOptionsActions = false) => {
+    bodyEl.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'fvf-report-center-state';
+    const msg = document.createElement('p');
+    msg.style.margin = '0';
+    msg.style.color = '#e2e8f0';
+    msg.textContent = text;
+    wrap.appendChild(msg);
+    if (withOptionsActions) {
+      const btnRow = document.createElement('div');
+      btnRow.className = 'fvf-report-actions';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'fvf-report-btn-secondary';
+      cancelBtn.textContent = 'Close';
+      cancelBtn.addEventListener('click', closeModal);
+      const optsBtn = document.createElement('button');
+      optsBtn.type = 'button';
+      optsBtn.className = 'fvf-report-btn-primary';
+      optsBtn.textContent = 'Open Fire vs Fire Options';
+      optsBtn.addEventListener('click', () => {
+        ext.runtime.sendMessage({ type: 'OPEN_OPTIONS_FULLPAGE' }).catch(() => {});
+        closeModal();
+      });
+      btnRow.appendChild(cancelBtn);
+      btnRow.appendChild(optsBtn);
+      wrap.appendChild(btnRow);
+    }
+    bodyEl.appendChild(wrap);
+  };
+
+  if (candidates.length === 0) {
+    showCenterMessage('Could not locate an image or text element under the cursor to report.');
     return;
   }
 
-  let prep = null;
-  let candidateSrc = resolvedSrc;
-  if (candidateSrc.startsWith('blob:') && imgEl) {
-    const fallbackUrl = tryExtractCleanCanvasJpegDataUrl(imgEl, 1024, 0.92);
-    if (fallbackUrl) candidateSrc = fallbackUrl;
-  }
-  try {
-    prep = await ext.runtime.sendMessage({
+  const prepareCandidate = async (cand) => {
+    if (cand._prep && cand._prep.ok) return cand._prep;
+    if (cand.kind === 'text') {
+      const prep = await ext.runtime.sendMessage({
+        type: 'PREPARE_COMMUNITY_REPORT_TEXT',
+        text: cand.text
+      });
+      if (prep && prep.ok) cand._prep = prep;
+      return prep;
+    }
+
+    let candidateSrc = cand.src;
+    if (candidateSrc.startsWith('blob:') && cand.el) {
+      const fallbackUrl = tryExtractCleanCanvasJpegDataUrl(cand.el, 1024, 0.92);
+      if (fallbackUrl) candidateSrc = fallbackUrl;
+    }
+    let prep = await ext.runtime.sendMessage({
       type: 'PREPARE_COMMUNITY_REPORT_IMAGE',
       srcUrl: candidateSrc
     });
-  } catch (err) {
-    bodyEl.textContent = `Error preparing image: ${err?.message || err}`;
-    return;
-  }
-
-  if ((!prep || !prep.ok) && imgEl && !candidateSrc.startsWith('data:')) {
-    const fallbackUrl = tryExtractCleanCanvasJpegDataUrl(imgEl, 1024, 0.92);
-    if (fallbackUrl) {
-      try {
-        prep = await ext.runtime.sendMessage({
-          type: 'PREPARE_COMMUNITY_REPORT_IMAGE',
-          srcUrl: fallbackUrl
-        });
-      } catch (_) {}
+    if ((!prep || !prep.ok) && cand.el && !candidateSrc.startsWith('data:')) {
+      const fallbackUrl = tryExtractCleanCanvasJpegDataUrl(cand.el, 1024, 0.92);
+      if (fallbackUrl) {
+        try {
+          prep = await ext.runtime.sendMessage({
+            type: 'PREPARE_COMMUNITY_REPORT_IMAGE',
+            srcUrl: fallbackUrl
+          });
+        } catch (_) {}
+      }
     }
-  }
+    if (prep && prep.ok) cand._prep = prep;
+    return prep;
+  };
 
-  if (!prep || !prep.ok) {
-    bodyEl.textContent = `Failed to sanitize image: ${prep?.error || 'Unknown error'}`;
-    return;
-  }
-
-  if (!prep.hasToken || !prep.username) {
-    bodyEl.innerHTML = '';
-    const msg = document.createElement('p');
-    msg.style.margin = '0 0 12px 0';
-    msg.textContent = 'Link and verify your Hugging Face account in Fire vs Fire Options before submitting non-anonymous community reports.';
-    const btnRow = document.createElement('div');
-    btnRow.className = 'fvf-report-actions';
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'fvf-report-btn-secondary';
-    cancelBtn.textContent = 'Close';
-    cancelBtn.addEventListener('click', closeModal);
-    const optsBtn = document.createElement('button');
-    optsBtn.type = 'button';
-    optsBtn.className = 'fvf-report-btn-primary';
-    optsBtn.textContent = 'Open Fire vs Fire Options';
-    optsBtn.addEventListener('click', () => {
-      ext.runtime.sendMessage({ type: 'OPEN_OPTIONS_FULLPAGE' }).catch(() => {});
-      closeModal();
-    });
-    btnRow.appendChild(cancelBtn);
-    btnRow.appendChild(optsBtn);
-    bodyEl.appendChild(msg);
-    bodyEl.appendChild(btnRow);
-    return;
-  }
-
-  const hfRepoUrl = prep.hfRepoUrl || 'https://huggingface.co/datasets/LuckyCow/fvf-community-reports';
-
-  bodyEl.className = '';
-  bodyEl.innerHTML = '';
-
-  const mainRow = document.createElement('div');
-  mainRow.className = 'fvf-report-main-row';
-
-  const previewWrap = document.createElement('div');
-  previewWrap.className = 'fvf-report-preview-wrap';
-  const previewImg = document.createElement('img');
-  previewImg.className = 'fvf-report-preview-img';
-  previewImg.src = prep.sanitizedDataUrl;
-  previewImg.alt = 'Image preview';
-  previewWrap.appendChild(previewImg);
-
-  const choiceCol = document.createElement('div');
-  choiceCol.className = 'fvf-report-choice-col';
-
-  const aiBtn = document.createElement('button');
-  aiBtn.type = 'button';
-  aiBtn.className = 'fvf-report-choice-btn is-ai';
-  aiBtn.textContent = 'I think this is AI generated';
-
-  const authBtn = document.createElement('button');
-  authBtn.type = 'button';
-  authBtn.className = 'fvf-report-choice-btn is-authentic';
-  authBtn.textContent = 'I think this is authentic';
-
-  choiceCol.appendChild(aiBtn);
-  choiceCol.appendChild(authBtn);
-
-  const minThankYou = document.createElement('div');
-  minThankYou.className = 'fvf-report-min-thankyou';
-  minThankYou.hidden = true;
-  const minThankTitle = document.createElement('div');
-  minThankTitle.className = 'fvf-report-thankyou-title';
-  minThankTitle.textContent = 'Thank you!';
-  const minThankSub = document.createElement('div');
-  minThankSub.className = 'fvf-report-thankyou-sub';
-  minThankSub.textContent = 'Uploading report…';
-  minThankYou.appendChild(minThankTitle);
-  minThankYou.appendChild(minThankSub);
-  choiceCol.appendChild(minThankYou);
-
-  mainRow.appendChild(previewWrap);
-  mainRow.appendChild(choiceCol);
-
-  const progressWrap = document.createElement('div');
-  progressWrap.className = 'fvf-report-progress-wrap';
-  progressWrap.hidden = true;
-
-  const progressBar = document.createElement('div');
-  progressBar.className = 'fvf-report-progress-bar';
-  const progressFill = document.createElement('div');
-  progressFill.className = 'fvf-report-progress-fill';
-  progressFill.style.width = '0%';
-  progressBar.appendChild(progressFill);
-
-  const progressText = document.createElement('div');
-  progressText.className = 'fvf-report-progress-text';
-
-  progressWrap.appendChild(progressBar);
-  progressWrap.appendChild(progressText);
-
-  const footer = document.createElement('div');
-  footer.className = 'fvf-report-footer';
-  footer.appendChild(document.createTextNode(`Submitting as @${prep.username} to `));
-  const repoLink = document.createElement('a');
-  repoLink.href = hfRepoUrl;
-  repoLink.target = '_blank';
-  repoLink.rel = 'noopener noreferrer';
-  repoLink.textContent = hfRepoUrl;
-  footer.appendChild(repoLink);
-
-  const applyReportedFlagOnPage = (reportedLabel) => {
-    if (!settings.enabled || !imgEl || !imgEl.isConnected) return;
-    const activeImageEnsembles = getEnsemblesByModality().image || [];
-    const activeFvfEnsembles = activeImageEnsembles.filter(
+  const applyReportedFlagOnPage = (cand, reportedLabel) => {
+    const targetEl = cand.el;
+    if (!settings.enabled || !targetEl || !targetEl.isConnected) return;
+    const modality = cand.kind === 'text' ? 'text' : 'image';
+    const activeEnsembles = (modality === 'text' ? getEnsemblesByModality().text : getEnsemblesByModality().image) || [];
+    const activeFvfEnsembles = activeEnsembles.filter(
       (ens) => Array.isArray(ens.classifiers) && ens.classifiers.some((cid) => /^fvf_/i.test(String(cid)))
     );
     if (!activeFvfEnsembles.length) return;
 
-    const targetItemId = (elementToItemId && elementToItemId.get(imgEl)) || imgEl.currentSrc || imgEl.src || resolvedSrc;
+    const targetItemId = modality === 'text'
+      ? ((elementToItemId && elementToItemId.get(targetEl)) || cand.itemId || cand.text.substring(0, 500))
+      : ((elementToItemId && elementToItemId.get(targetEl)) || targetEl.currentSrc || targetEl.src || cand.src);
     if (!targetItemId) return;
 
-    trackElement(targetItemId, imgEl);
+    trackElement(targetItemId, targetEl);
     pendingItemIds.delete(targetItemId);
-    const entry = itemResults.get(targetItemId) || { modality: 'image', ensembles: {} };
-    entry.modality = 'image';
+    const entry = itemResults.get(targetItemId) || { modality, ensembles: {} };
+    entry.modality = modality;
+    const summary = cand.summary || { modelId: 'fvf_community_report', modelName: 'FvF Community' };
 
     if (reportedLabel === 1) {
       const targetEns =
@@ -4958,7 +5339,7 @@ async function openCommunityReportModal(srcUrl) {
         || /^category\s+\d+$/i.test(rawCategoryName);
       const fallbackSuggestedLabel = /^res_net50_spider$/i.test(primaryCid)
         ? 'Spider'
-        : ((targetEns.modality || 'image') === 'text' ? 'AI text' : 'AI generated');
+        : (modality === 'text' ? 'AI text' : 'AI generated');
       const displayLabel = looksLikeRawModelName ? fallbackSuggestedLabel : rawCategoryName;
       entry.ensembles[targetEns.id] = {
         score: 1.0,
@@ -4990,120 +5371,353 @@ async function openCommunityReportModal(srcUrl) {
     updateHoverHandlerAttachment();
   };
 
-  let currentPct = 0;
-  const setProgress = (pct) => {
-    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
-    if (clamped > currentPct) currentPct = clamped;
-    progressFill.style.width = `${currentPct}%`;
+  const formatCandidateStateLabel = (summary) => {
+    if (!summary) return 'Unclassified';
+    if (summary.wasFlagged) {
+      const pct = typeof summary.modelScore === 'number' ? ` (${Math.round(summary.modelScore * 100)}%)` : '';
+      return `Flagged AI${pct}`;
+    }
+    if (typeof summary.modelScore === 'number') {
+      return `Classified authentic (${Math.round(summary.modelScore * 100)}%)`;
+    }
+    return 'Unclassified';
   };
 
-  const startSubmit = async (reportedLabel) => {
-    aiBtn.disabled = true;
-    authBtn.disabled = true;
-    aiBtn.hidden = true;
-    authBtn.hidden = true;
-    minThankYou.hidden = false;
-    minThankTitle.textContent = 'Thank you!';
-    minThankSub.textContent = 'Uploading report…';
+  const showClarificationSlide = () => {
+    const seq = ++renderSeq;
+    clearTimersAndListeners();
+    if (seq !== renderSeq || !backdrop.isConnected) return;
 
-    backdrop.classList.add('is-minimized');
-    modal.classList.add('is-minimized');
-    footer.hidden = true;
+    titleEl.textContent = 'Select Element to Report';
+    backBtn.hidden = true;
+    backBtn.onclick = null;
+    bodyEl.innerHTML = '';
 
-    currentPct = 0;
-    progressFill.style.width = '0%';
-    progressWrap.hidden = false;
-    progressText.hidden = true;
-    progressText.textContent = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'fvf-report-picker-wrap';
 
-    const reportId = `report_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    setProgress(8);
+    const sub = document.createElement('p');
+    sub.className = 'fvf-report-picker-subtitle';
+    sub.textContent = 'Multiple elements were detected under your cursor. Choose which one you want to report:';
+    wrap.appendChild(sub);
 
-    if (activeProgressListener && ext.runtime?.onMessage?.removeListener) {
-      try { ext.runtime.onMessage.removeListener(activeProgressListener); } catch (_) {}
-    }
-    if (ext.runtime?.onMessage?.addListener) {
-      activeProgressListener = (msg) => {
-        if (msg && msg.type === 'COMMUNITY_REPORT_PROGRESS' && msg.reportId === reportId) {
-          setProgress(msg.percent);
-        }
-      };
-      ext.runtime.onMessage.addListener(activeProgressListener);
-    }
+    const list = document.createElement('div');
+    list.className = 'fvf-report-picker-list';
 
-    if (activeProgressTimer) clearInterval(activeProgressTimer);
-    activeProgressTimer = setInterval(() => {
-      if (currentPct < 88) {
-        setProgress(Math.min(88, currentPct + 2));
+    candidates.forEach((cand) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'fvf-report-picker-card';
+
+      const head = document.createElement('div');
+      head.className = 'fvf-report-picker-head';
+
+      const pill = document.createElement('span');
+      pill.className = `fvf-report-modality-pill ${cand.kind === 'text' ? 'is-text' : ''}`;
+      pill.textContent = cand.kind === 'text' ? 'Text' : 'Image';
+
+      const state = document.createElement('span');
+      state.className = `fvf-report-picker-state ${cand.summary?.wasFlagged ? 'is-flagged' : ''}`;
+      state.textContent = formatCandidateStateLabel(cand.summary);
+
+      head.appendChild(pill);
+      head.appendChild(state);
+
+      const previewBody = document.createElement('div');
+      previewBody.className = 'fvf-report-picker-body';
+
+      if (cand.kind === 'image') {
+        const img = document.createElement('img');
+        img.className = 'fvf-report-picker-thumb';
+        img.src = cand.src;
+        img.alt = 'Candidate image';
+        previewBody.appendChild(img);
+      } else {
+        const snippet = document.createElement('div');
+        snippet.className = 'fvf-report-picker-snippet';
+        snippet.textContent = cand.text;
+        previewBody.appendChild(snippet);
       }
-    }, 250);
 
-    const restoreOnError = (errMsg) => {
-      backdrop.classList.remove('is-minimized');
-      modal.classList.remove('is-minimized');
-      footer.hidden = false;
-      minThankYou.hidden = true;
-      aiBtn.hidden = false;
-      authBtn.hidden = false;
-      aiBtn.disabled = false;
-      authBtn.disabled = false;
-      progressText.hidden = false;
-      progressText.style.color = '#f87171';
-      progressText.textContent = errMsg;
+      card.appendChild(head);
+      card.appendChild(previewBody);
+      card.addEventListener('click', () => {
+        showReportSlide(cand, true);
+      });
+      list.appendChild(card);
+    });
+
+    wrap.appendChild(list);
+    bodyEl.appendChild(wrap);
+  };
+
+  const showReportSlide = async (cand, fromPicker = false) => {
+    const seq = ++renderSeq;
+    clearTimersAndListeners();
+    titleEl.textContent = 'Report Incorrect Classification';
+    backBtn.hidden = !fromPicker;
+    backBtn.onclick = fromPicker ? () => showClarificationSlide() : null;
+
+    showCenterMessage(cand.kind === 'text' ? 'Preparing text…' : 'Loading image…');
+
+    let prep = null;
+    try {
+      prep = await prepareCandidate(cand);
+    } catch (err) {
+      if (seq !== renderSeq || !backdrop.isConnected) return;
+      showCenterMessage(`Error preparing ${cand.kind}: ${err?.message || err}`);
+      return;
+    }
+    if (seq !== renderSeq || !backdrop.isConnected) return;
+
+    if (!prep || !prep.ok) {
+      showCenterMessage(`Failed to prepare ${cand.kind}: ${prep?.error || 'Unknown error'}`);
+      return;
+    }
+
+    if (!prep.hasToken || !prep.username) {
+      showCenterMessage(
+        'Link and verify your Hugging Face account in Fire vs Fire Options before submitting non-anonymous community reports.',
+        true
+      );
+      return;
+    }
+
+    const hfRepoUrl = prep.hfRepoUrl || 'https://huggingface.co/datasets/LuckyCow/fvf-community-reports';
+    const summary = cand.summary || (cand.kind === 'text'
+      ? { modelId: 'fvf_mimir_03_b', modelName: 'FvF Mimir', modelScore: null, wasFlagged: false }
+      : { modelId: 'fvf_heimdall04_b', modelName: 'FvF Heimdall', modelScore: null, wasFlagged: false });
+
+    bodyEl.innerHTML = '';
+
+    const mainRow = document.createElement('div');
+    mainRow.className = 'fvf-report-main-row';
+
+    const previewWrap = document.createElement('div');
+    previewWrap.className = 'fvf-report-preview-wrap';
+
+    if (cand.kind === 'text') {
+      const box = document.createElement('div');
+      box.className = 'fvf-report-preview-text-box';
+
+      const meta = document.createElement('div');
+      meta.className = 'fvf-report-preview-meta';
+      const pill = document.createElement('span');
+      pill.className = 'fvf-report-modality-pill is-text';
+      pill.textContent = 'Text';
+      const metaRight = document.createElement('span');
+      metaRight.textContent = `${prep.charLength} chars · ${formatCandidateStateLabel(summary)}`;
+      meta.appendChild(pill);
+      meta.appendChild(metaRight);
+
+      const textEl = document.createElement('div');
+      textEl.className = 'fvf-report-preview-text';
+      textEl.textContent = prep.text;
+
+      box.appendChild(meta);
+      box.appendChild(textEl);
+      previewWrap.appendChild(box);
+    } else {
+      const previewImg = document.createElement('img');
+      previewImg.className = 'fvf-report-preview-img';
+      previewImg.src = prep.sanitizedDataUrl;
+      previewImg.alt = 'Image preview';
+      previewWrap.appendChild(previewImg);
+    }
+
+    const choiceCol = document.createElement('div');
+    choiceCol.className = 'fvf-report-choice-col';
+
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = 'fvf-report-choice-btn is-ai';
+    aiBtn.textContent = 'I think this is AI generated';
+
+    const authBtn = document.createElement('button');
+    authBtn.type = 'button';
+    authBtn.className = 'fvf-report-choice-btn is-authentic';
+    authBtn.textContent = 'I think this is authentic';
+
+    choiceCol.appendChild(aiBtn);
+    choiceCol.appendChild(authBtn);
+
+    const minThankYou = document.createElement('div');
+    minThankYou.className = 'fvf-report-min-thankyou';
+    minThankYou.hidden = true;
+    const minThankTitle = document.createElement('div');
+    minThankTitle.className = 'fvf-report-thankyou-title';
+    minThankTitle.textContent = 'Thank you!';
+    const minThankSub = document.createElement('div');
+    minThankSub.className = 'fvf-report-thankyou-sub';
+    minThankSub.textContent = 'Uploading report…';
+    minThankYou.appendChild(minThankTitle);
+    minThankYou.appendChild(minThankSub);
+    choiceCol.appendChild(minThankYou);
+
+    mainRow.appendChild(previewWrap);
+    mainRow.appendChild(choiceCol);
+
+    const progressWrap = document.createElement('div');
+    progressWrap.className = 'fvf-report-progress-wrap';
+    progressWrap.hidden = true;
+
+    const progressBar = document.createElement('div');
+    progressBar.className = 'fvf-report-progress-bar';
+    const progressFill = document.createElement('div');
+    progressFill.className = 'fvf-report-progress-fill';
+    progressFill.style.width = '0%';
+    progressBar.appendChild(progressFill);
+
+    const progressText = document.createElement('div');
+    progressText.className = 'fvf-report-progress-text';
+
+    progressWrap.appendChild(progressBar);
+    progressWrap.appendChild(progressText);
+
+    const footer = document.createElement('div');
+    footer.className = 'fvf-report-footer';
+    footer.appendChild(document.createTextNode(`Submitting as @${prep.username} to `));
+    const repoLink = document.createElement('a');
+    repoLink.href = hfRepoUrl;
+    repoLink.target = '_blank';
+    repoLink.rel = 'noopener noreferrer';
+    repoLink.textContent = hfRepoUrl;
+    footer.appendChild(repoLink);
+
+    let currentPct = 0;
+    const setProgress = (pct) => {
+      const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+      if (clamped > currentPct) currentPct = clamped;
+      progressFill.style.width = `${currentPct}%`;
     };
 
-    try {
-      const res = await ext.runtime.sendMessage({
-        type: 'SUBMIT_COMMUNITY_REPORT',
-        reportId,
-        report: {
-          sanitizedDataUrl: prep.sanitizedDataUrl,
-          width: prep.width,
-          height: prep.height,
-          reportedLabel,
-          modelId: summary.modelId,
-          modelScore: summary.modelScore
+    const startSubmit = async (reportedLabel) => {
+      aiBtn.disabled = true;
+      authBtn.disabled = true;
+      aiBtn.hidden = true;
+      authBtn.hidden = true;
+      backBtn.hidden = true;
+      minThankYou.hidden = false;
+      minThankTitle.textContent = 'Thank you!';
+      minThankSub.textContent = 'Uploading report…';
+
+      backdrop.classList.add('is-minimized');
+      modal.classList.add('is-minimized');
+      footer.hidden = true;
+
+      currentPct = 0;
+      progressFill.style.width = '0%';
+      progressWrap.hidden = false;
+      progressText.hidden = true;
+      progressText.textContent = '';
+
+      const reportId = `report_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      setProgress(8);
+
+      if (activeProgressListener && ext.runtime?.onMessage?.removeListener) {
+        try { ext.runtime.onMessage.removeListener(activeProgressListener); } catch (_) {}
+      }
+      if (ext.runtime?.onMessage?.addListener) {
+        activeProgressListener = (msg) => {
+          if (msg && msg.type === 'COMMUNITY_REPORT_PROGRESS' && msg.reportId === reportId) {
+            setProgress(msg.percent);
+          }
+        };
+        ext.runtime.onMessage.addListener(activeProgressListener);
+      }
+
+      if (activeProgressTimer) clearInterval(activeProgressTimer);
+      activeProgressTimer = setInterval(() => {
+        if (currentPct < 88) {
+          setProgress(Math.min(88, currentPct + 2));
         }
-      });
-      if (activeProgressTimer) {
-        clearInterval(activeProgressTimer);
-        activeProgressTimer = null;
-      }
-      if (res && res.ok) {
-        try { applyReportedFlagOnPage(reportedLabel); } catch (_) {}
-      }
-      if (!backdrop.isConnected) return;
-      if (res && res.ok) {
-        setProgress(100);
-        minThankSub.textContent = 'Upload complete';
+      }, 250);
 
-        modal.classList.remove('fvf-report-thankyou-flash');
-        void modal.offsetWidth;
-        modal.classList.add('fvf-report-thankyou-flash');
+      const restoreOnError = (errMsg) => {
+        backdrop.classList.remove('is-minimized');
+        modal.classList.remove('is-minimized');
+        footer.hidden = false;
+        backBtn.hidden = !fromPicker;
+        minThankYou.hidden = true;
+        aiBtn.hidden = false;
+        authBtn.hidden = false;
+        aiBtn.disabled = false;
+        authBtn.disabled = false;
+        progressText.hidden = false;
+        progressText.style.color = '#f87171';
+        progressText.textContent = errMsg;
+      };
 
-        autoCloseTimer = setTimeout(() => {
-          autoCloseTimer = null;
-          if (backdrop.isConnected) closeModal();
-        }, 500);
-      } else {
-        restoreOnError(res?.error || 'Upload failed.');
+      try {
+        const reportPayload = cand.kind === 'text'
+          ? {
+              modality: 'text',
+              text: prep.text,
+              reportedLabel,
+              modelId: summary.modelId,
+              modelScore: summary.modelScore
+            }
+          : {
+              modality: 'image',
+              sanitizedDataUrl: prep.sanitizedDataUrl,
+              width: prep.width,
+              height: prep.height,
+              reportedLabel,
+              modelId: summary.modelId,
+              modelScore: summary.modelScore
+            };
+
+        const res = await ext.runtime.sendMessage({
+          type: 'SUBMIT_COMMUNITY_REPORT',
+          reportId,
+          report: reportPayload
+        });
+        if (activeProgressTimer) {
+          clearInterval(activeProgressTimer);
+          activeProgressTimer = null;
+        }
+        if (res && res.ok) {
+          try { applyReportedFlagOnPage(cand, reportedLabel); } catch (_) {}
+        }
+        if (!backdrop.isConnected) return;
+        if (res && res.ok) {
+          setProgress(100);
+          minThankSub.textContent = 'Upload complete';
+
+          modal.classList.remove('fvf-report-thankyou-flash');
+          void modal.offsetWidth;
+          modal.classList.add('fvf-report-thankyou-flash');
+
+          autoCloseTimer = setTimeout(() => {
+            autoCloseTimer = null;
+            if (backdrop.isConnected) closeModal();
+          }, 500);
+        } else {
+          restoreOnError(res?.error || 'Upload failed.');
+        }
+      } catch (err) {
+        if (activeProgressTimer) {
+          clearInterval(activeProgressTimer);
+          activeProgressTimer = null;
+        }
+        if (!backdrop.isConnected) return;
+        restoreOnError(err?.message || 'Upload error.');
       }
-    } catch (err) {
-      if (activeProgressTimer) {
-        clearInterval(activeProgressTimer);
-        activeProgressTimer = null;
-      }
-      if (!backdrop.isConnected) return;
-      restoreOnError(err?.message || 'Upload error.');
-    }
+    };
+
+    aiBtn.addEventListener('click', () => startSubmit(1));
+    authBtn.addEventListener('click', () => startSubmit(0));
+
+    bodyEl.appendChild(mainRow);
+    bodyEl.appendChild(progressWrap);
+    bodyEl.appendChild(footer);
   };
 
-  aiBtn.addEventListener('click', () => startSubmit(1));
-  authBtn.addEventListener('click', () => startSubmit(0));
-
-  bodyEl.appendChild(mainRow);
-  bodyEl.appendChild(progressWrap);
-  bodyEl.appendChild(footer);
+  if (candidates.length > 1) {
+    showClarificationSlide();
+  } else {
+    showReportSlide(candidates[0], false);
+  }
 }
 
 }

@@ -2383,7 +2383,24 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const sanitized = await sanitizeImageForCommunityReport(message.srcUrl, 1024, 0.92);
       sendResponse({
         ok: true,
+        modality: 'image',
         ...sanitized,
+        hasToken: Boolean(stored?.communityHfToken && stored?.communityHfUsername),
+        username: stored?.communityHfUsername || '',
+        hfRepoUrl: 'https://huggingface.co/datasets/' + COMMUNITY_REPORTS_HF_REPO
+      });
+    })().catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'PREPARE_COMMUNITY_REPORT_TEXT') {
+    (async () => {
+      const stored = await ext.storage.local.get(['communityReportingEnabled', 'communityHfToken', 'communityHfUsername']);
+      const prepared = await sanitizeTextForCommunityReport(message.text);
+      sendResponse({
+        ok: true,
+        modality: 'text',
+        ...prepared,
         hasToken: Boolean(stored?.communityHfToken && stored?.communityHfUsername),
         username: stored?.communityHfUsername || '',
         hfRepoUrl: 'https://huggingface.co/datasets/' + COMMUNITY_REPORTS_HF_REPO
@@ -2641,6 +2658,21 @@ async function sanitizeImageForCommunityReport(srcUrl, maxDim = 1024, quality = 
   };
 }
 
+async function sanitizeTextForCommunityReport(rawText) {
+  const clean = String(rawText || '').replace(/\r\n?/g, '\n').trim().slice(0, 50000);
+  if (clean.length < 10) {
+    throw new Error('Text is too short (< 10 characters) to report');
+  }
+  const bytes = new TextEncoder().encode(clean);
+  const hash = await sha256Hex(bytes);
+  return {
+    text: clean,
+    sha256: hash,
+    charLength: clean.length,
+    byteLength: bytes.byteLength
+  };
+}
+
 async function verifyCommunityHfToken(token) {
   const clean = String(token || '').trim();
   const clearVerifiedUser = async (keepToken = true) => {
@@ -2739,33 +2771,63 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
     return { ok: false, error: 'Verify your Hugging Face token in Options first.' };
   }
 
-  const sanitizedDataUrl = String(reportInput?.sanitizedDataUrl || '');
-  if (!sanitizedDataUrl.startsWith('data:image/jpeg;base64,')) {
-    return { ok: false, error: 'Missing sanitized JPEG preview bytes.' };
-  }
-
-  const imgBytes = dataUrlToUint8Array(sanitizedDataUrl);
-  const sha256 = await sha256Hex(imgBytes);
-  const shortId = sha256.slice(0, 16);
+  const modality = reportInput?.modality === 'text' ? 'text' : 'image';
   const safeUser = username.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const basePath = `reports/${safeUser}/${shortId}`;
-  const imgPath = `${basePath}/image.jpg`;
-  const jsonPath = `${basePath}/report.json`;
-
   const reportedLabel = Number(reportInput?.reportedLabel) === 1 ? 1 : 0;
   const verdict = reportedLabel === 1 ? 'false_negative' : 'false_positive';
-  const reportObj = {
-    sha256,
-    reporter_hf_user: username,
-    reported_label: reportedLabel,
-    verdict,
-    model_id: String(reportInput?.modelId || 'unknown'),
-    model_score: typeof reportInput?.modelScore === 'number' ? Number(reportInput.modelScore.toFixed(4)) : null,
-    width: Number(reportInput?.width || 0),
-    height: Number(reportInput?.height || 0),
-    byte_length: imgBytes.byteLength
-  };
 
+  let payloadPath = '';
+  let payloadBytes = null;
+  let sha256 = '';
+  let shortId = '';
+  let reportObj = null;
+
+  if (modality === 'text') {
+    const cleanText = String(reportInput?.text || '').replace(/\r\n?/g, '\n').trim().slice(0, 50000);
+    if (cleanText.length < 10) {
+      return { ok: false, error: 'Reported text is too short (< 10 characters).' };
+    }
+    payloadBytes = new TextEncoder().encode(cleanText);
+    sha256 = await sha256Hex(payloadBytes);
+    shortId = sha256.slice(0, 16);
+    payloadPath = `reports/${safeUser}/${shortId}/text.txt`;
+    reportObj = {
+      modality: 'text',
+      sha256,
+      reporter_hf_user: username,
+      reported_label: reportedLabel,
+      verdict,
+      model_id: String(reportInput?.modelId || 'unknown'),
+      model_score: typeof reportInput?.modelScore === 'number' ? Number(reportInput.modelScore.toFixed(4)) : null,
+      char_length: cleanText.length,
+      byte_length: payloadBytes.byteLength
+    };
+  } else {
+    const sanitizedDataUrl = String(reportInput?.sanitizedDataUrl || '');
+    if (!sanitizedDataUrl.startsWith('data:image/jpeg;base64,')) {
+      return { ok: false, error: 'Missing sanitized JPEG preview bytes.' };
+    }
+
+    payloadBytes = dataUrlToUint8Array(sanitizedDataUrl);
+    sha256 = await sha256Hex(payloadBytes);
+    shortId = sha256.slice(0, 16);
+    payloadPath = `reports/${safeUser}/${shortId}/image.jpg`;
+    reportObj = {
+      modality: 'image',
+      sha256,
+      reporter_hf_user: username,
+      reported_label: reportedLabel,
+      verdict,
+      model_id: String(reportInput?.modelId || 'unknown'),
+      model_score: typeof reportInput?.modelScore === 'number' ? Number(reportInput.modelScore.toFixed(4)) : null,
+      width: Number(reportInput?.width || 0),
+      height: Number(reportInput?.height || 0),
+      byte_length: payloadBytes.byteLength
+    };
+  }
+
+  const basePath = `reports/${safeUser}/${shortId}`;
+  const jsonPath = `${basePath}/report.json`;
   const jsonStr = JSON.stringify(reportObj, null, 2);
   const jsonBytes = new TextEncoder().encode(jsonStr);
 
@@ -2781,7 +2843,7 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
       },
       body: JSON.stringify({
         files: [
-          { path: imgPath, size: imgBytes.byteLength, sample: arrayBufferToBase64(imgBytes.slice(0, 512)) },
+          { path: payloadPath, size: payloadBytes.byteLength, sample: arrayBufferToBase64(payloadBytes.slice(0, 512)) },
           { path: jsonPath, size: jsonBytes.byteLength, sample: arrayBufferToBase64(jsonBytes.slice(0, 512)) }
         ]
       })
@@ -2795,13 +2857,13 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
     };
   }
   const preJson = await preResp.json();
-  const imgFilePre = (preJson?.files || []).find((f) => f.path === imgPath) || preJson?.files?.[0];
-  const imgMode = imgFilePre?.uploadMode || 'regular';
+  const payloadFilePre = (preJson?.files || []).find((f) => f.path === payloadPath) || preJson?.files?.[0];
+  const payloadMode = payloadFilePre?.uploadMode || 'regular';
 
-  onProgress?.(40, 'Uploading image to Hugging Face…');
+  onProgress?.(40, modality === 'text' ? 'Uploading text report to Hugging Face…' : 'Uploading image to Hugging Face…');
 
-  let imgOpLine = null;
-  if (imgMode === 'lfs') {
+  let payloadOpLine = null;
+  if (payloadMode === 'lfs') {
     const lfsResp = await fetch(
       `https://huggingface.co/datasets/${COMMUNITY_REPORTS_HF_REPO}.git/info/lfs/objects/batch`,
       {
@@ -2814,7 +2876,7 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
         body: JSON.stringify({
           operation: 'upload',
           transfers: ['basic'],
-          objects: [{ oid: sha256, size: imgBytes.byteLength }],
+          objects: [{ oid: sha256, size: payloadBytes.byteLength }],
           hash_algo: 'sha256'
         })
       }
@@ -2833,7 +2895,7 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
       const putResp = await fetch(obj.actions.upload.href, {
         method: 'PUT',
         headers: obj.actions.upload.header || {},
-        body: imgBytes
+        body: payloadBytes
       });
       if (!putResp.ok) {
         return { ok: false, error: `Hugging Face LFS upload failed (HTTP ${putResp.status})` };
@@ -2846,21 +2908,21 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
         const verifyResp = await fetch(obj.actions.verify.href, {
           method: 'POST',
           headers: verifyHeaders,
-          body: JSON.stringify({ oid: sha256, size: imgBytes.byteLength })
+          body: JSON.stringify({ oid: sha256, size: payloadBytes.byteLength })
         });
         if (!verifyResp.ok) {
           return { ok: false, error: `Hugging Face LFS verify failed (HTTP ${verifyResp.status})` };
         }
       }
     }
-    imgOpLine = JSON.stringify({
+    payloadOpLine = JSON.stringify({
       key: 'lfsFile',
-      value: { path: imgPath, algo: 'sha256', oid: sha256, size: imgBytes.byteLength }
+      value: { path: payloadPath, algo: 'sha256', oid: sha256, size: payloadBytes.byteLength }
     });
   } else {
-    imgOpLine = JSON.stringify({
+    payloadOpLine = JSON.stringify({
       key: 'file',
-      value: { path: imgPath, content: arrayBufferToBase64(imgBytes), encoding: 'base64' }
+      value: { path: payloadPath, content: arrayBufferToBase64(payloadBytes), encoding: 'base64' }
     });
   }
 
@@ -2869,8 +2931,8 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
   const headerLine = JSON.stringify({
     key: 'header',
     value: {
-      summary: `Community report (${verdict}) by @${username} [${shortId}]`,
-      description: `Verdict: ${verdict} | Model ID: ${reportObj.model_id} (${reportObj.model_score ?? 'n/a'})`
+      summary: `Community ${modality} report (${verdict}) by @${username} [${shortId}]`,
+      description: `Modality: ${modality} | Verdict: ${verdict} | Model ID: ${reportObj.model_id} (${reportObj.model_score ?? 'n/a'})`
     }
   });
   const jsonOpLine = JSON.stringify({
@@ -2886,7 +2948,7 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/x-ndjson'
       },
-      body: [headerLine, imgOpLine, jsonOpLine].join('\n')
+      body: [headerLine, payloadOpLine, jsonOpLine].join('\n')
     }
   );
   if (!commitResp.ok) {

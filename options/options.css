@@ -662,10 +662,10 @@ h1, h2, h3, strong {
    ============================================================================ */
 
 .power-controls-row {
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
-  align-items: end;
-  gap: 16px 20px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 16px;
   padding-top: 12px;
   margin-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
@@ -685,15 +685,6 @@ h1, h2, h3, strong {
   color: var(--text-secondary);
   letter-spacing: 0.02em;
   line-height: 1.3;
-}
-
-@media (max-width: 480px) {
-  .power-controls-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .power-col-wide {
-    grid-column: 1 / -1;
-  }
 }
 
 .power-threshold-group {

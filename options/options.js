@@ -430,7 +430,7 @@ function updateHeaderStatus() {
   } else if (isPowerPaused) {
     runStateEl.classList.add('paused');
     const reason = (currentPowerStatus && currentPowerStatus.vram_pressure && pauseOnVramPressureInput?.checked)
-      ? 'Intensive Process'
+      ? 'giving way'
       : ((currentPowerStatus && currentPowerStatus.is_plugged_in === false) ? 'On Battery' : 'Low Battery');
     runStateTextEl.textContent = `Connected — Paused (${reason})`;
     if (statusLogoEl && ext.runtime?.getURL) {

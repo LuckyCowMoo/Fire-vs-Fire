@@ -931,7 +931,7 @@
 
         const badgeIds = [];
         if (cornerDockLayout) {
-          const { dock, itemBadges } = createCornerDockedBadgeElement(
+          const { dock, itemBadges, finalizeLayout } = createCornerDockedBadgeElement(
             badgeEntries,
             borderColor,
             cornerDockLayout,
@@ -939,7 +939,13 @@
           );
           const dockId = `ai-badge-dock-${Math.random().toString(36).slice(2, 8)}`;
           dock.id = dockId;
-          itemBadges.forEach((badge) => {
+          targetContainer.appendChild(dock);
+          if (typeof finalizeLayout === 'function') {
+            finalizeLayout();
+          }
+          // Read final badge IDs in top-to-bottom DOM order after width sorting
+          const orderedBadges = Array.from(dock.querySelectorAll('.ai-badge-dock-item'));
+          (orderedBadges.length ? orderedBadges : itemBadges).forEach((badge) => {
             const bid = `ai-badge-${Math.random().toString(36).slice(2, 8)}`;
             badge.id = bid;
             badgeIds.push(bid);
@@ -947,7 +953,6 @@
               badge.dataset.aiToggleAttached = 'true';
             }
           });
-          targetContainer.appendChild(dock);
           if (element.dataset) {
             element.dataset.fvfBadgeDockId = dockId;
           }
@@ -1284,7 +1289,14 @@
   function createCornerDockedBadgeElement(badgeEntries, fallbackColor, layout, visibleNow) {
     const filletR = layout.filletRadius || 10;
     const cornerR = Math.max(0, layout.cornerRadius || 0);
-    const bottomLeftR = Math.min(11, Math.max(8, cornerR || 10));
+    const defaultBottomLeftR = Math.min(11, Math.max(8, cornerR || 10));
+
+    // Pre-sort longest text first (tie-break higher confidence score)
+    const sortedEntries = badgeEntries.slice().sort((a, b) => {
+      const lenDiff = formatBadgeText(b).length - formatBadgeText(a).length;
+      if (lenDiff !== 0) return lenDiff;
+      return (b.score || 0) - (a.score || 0);
+    });
 
     const dock = document.createElement('div');
     dock.className = 'ai-badge-dock';
@@ -1308,38 +1320,42 @@
     stack.style.setProperty('position', 'relative', 'important');
     stack.style.setProperty('display', 'flex', 'important');
     stack.style.setProperty('flex-direction', 'column', 'important');
-    stack.style.setProperty('align-items', 'stretch', 'important');
+    stack.style.setProperty('align-items', 'flex-end', 'important');
     stack.style.setProperty('gap', '0', 'important');
-    stack.style.setProperty('overflow', 'hidden', 'important');
+    stack.style.setProperty('overflow', 'visible', 'important');
     stack.style.setProperty('margin', '0', 'important');
     stack.style.setProperty('padding', '0', 'important');
     stack.style.setProperty('border', '0', 'important');
     stack.style.setProperty('box-sizing', 'border-box', 'important');
-    stack.style.setProperty('border-top-left-radius', '0', 'important');
-    stack.style.setProperty('border-top-right-radius', `${cornerR}px`, 'important');
-    stack.style.setProperty('border-bottom-right-radius', '0', 'important');
-    stack.style.setProperty('border-bottom-left-radius', `${bottomLeftR}px`, 'important');
 
-    const resolvedColors = badgeEntries.map((entry) => {
-      const rgb = hexToRgb(entry.color || fallbackColor) || { r: 255, g: 0, b: 100 };
-      return `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`;
-    });
-
-    const singleMinHeight = (badgeEntries.length === 1 && cornerR > 25 && layout.imgHeight >= cornerR + 30)
+    const singleMinHeight = (sortedEntries.length === 1 && cornerR > 25 && layout.imgHeight >= cornerR + 30)
       ? Math.min(34, cornerR)
       : 0;
 
-    const itemBadges = [];
-    badgeEntries.forEach((entry, index) => {
+    const rows = sortedEntries.map((entry) => {
+      const rgb = hexToRgb(entry.color || fallbackColor) || { r: 255, g: 0, b: 100 };
+      const bg = `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`;
+
+      const row = document.createElement('div');
+      row.className = 'ai-badge-dock-row';
+      row.style.setProperty('position', 'relative', 'important');
+      row.style.setProperty('display', 'flex', 'important');
+      row.style.setProperty('align-items', 'stretch', 'important');
+      row.style.setProperty('justify-content', 'flex-end', 'important');
+      row.style.setProperty('width', 'fit-content', 'important');
+      row.style.setProperty('margin', '0', 'important');
+      row.style.setProperty('padding', '0', 'important');
+      row.style.setProperty('border', '0', 'important');
+      row.style.setProperty('box-sizing', 'border-box', 'important');
+
       const badge = document.createElement('span');
       badge.className = 'ai-badge ai-badge-dock-item';
       badge.textContent = formatBadgeText(entry);
-      const bg = resolvedColors[index];
       badge.style.setProperty('display', 'flex', 'important');
       badge.style.setProperty('align-items', 'center', 'important');
       badge.style.setProperty('justify-content', 'flex-end', 'important');
       badge.style.setProperty('margin', '0', 'important');
-      badge.style.setProperty('padding', badgeEntries.length === 1 ? '4px 10px' : '3.5px 10px', 'important');
+      badge.style.setProperty('padding', sortedEntries.length === 1 ? '4px 10px' : '3.5px 10px', 'important');
       if (singleMinHeight > 0) {
         badge.style.setProperty('min-height', `${singleMinHeight}px`, 'important');
       }
@@ -1348,7 +1364,6 @@
       badge.style.setProperty('font-weight', '700', 'important');
       badge.style.setProperty('line-height', '1.35', 'important');
       badge.style.setProperty('border', '0', 'important');
-      badge.style.setProperty('border-radius', '0', 'important');
       badge.style.setProperty('background', bg, 'important');
       badge.style.setProperty('cursor', 'pointer', 'important');
       badge.style.setProperty('user-select', 'none', 'important');
@@ -1357,34 +1372,108 @@
       badge.style.setProperty('pointer-events', 'auto', 'important');
       badge.style.setProperty('opacity', '1', 'important');
       badge.style.setProperty('visibility', 'visible', 'important');
-      if (index > 0 && bg === resolvedColors[index - 1]) {
-        badge.style.setProperty('border-top', '1px solid rgba(255, 255, 255, 0.24)', 'important');
-      }
-      stack.appendChild(badge);
-      itemBadges.push(badge);
+
+      row.appendChild(badge);
+      stack.appendChild(row);
+      return { row, badge, bg, entry };
     });
 
     dock.appendChild(stack);
 
-    // Top-left concave outward fillet flush against the top edge
-    const tlFillet = createConcaveFilletSvg(resolvedColors[0], filletR);
-    tlFillet.setAttribute('class', 'ai-badge-dock-fillet-tl');
-    tlFillet.style.setProperty('position', 'absolute', 'important');
-    tlFillet.style.setProperty('top', '0', 'important');
-    tlFillet.style.setProperty('right', 'calc(100% - 0.5px)', 'important');
-    dock.appendChild(tlFillet);
+    const applySteppedCurvature = () => {
+      // Measure actual rendered widths (falling back to text-width estimate if unmounted/mocked)
+      rows.forEach((item) => {
+        let w = 0;
+        if (typeof item.badge.getBoundingClientRect === 'function') {
+          const br = item.badge.getBoundingClientRect();
+          if (br && br.width > 0) w = br.width;
+        }
+        item.measuredWidth = w > 0 ? w : (item.badge.textContent.length * 7.4 + 20);
+      });
 
-    // Bottom-right concave outward fillet flush against the right edge
-    if (cornerR <= Math.max(layout.stackHeightEstimate, singleMinHeight)) {
-      const brFillet = createConcaveFilletSvg(resolvedColors[resolvedColors.length - 1], filletR);
-      brFillet.setAttribute('class', 'ai-badge-dock-fillet-br');
-      brFillet.style.setProperty('position', 'absolute', 'important');
-      brFillet.style.setProperty('top', 'calc(100% - 0.5px)', 'important');
-      brFillet.style.setProperty('right', '0', 'important');
-      dock.appendChild(brFillet);
-    }
+      // Strictly keep widest badges higher than narrower ones
+      rows.sort((a, b) => {
+        const wDiff = b.measuredWidth - a.measuredWidth;
+        if (Math.abs(wDiff) > 0.5) return wDiff;
+        return (b.entry.score || 0) - (a.entry.score || 0);
+      });
 
-    return { dock, itemBadges };
+      // Re-append rows in widest-to-narrowest order and remove any stale fillets
+      rows.forEach((item) => {
+        Array.from(item.row.children).forEach((ch) => {
+          if (ch !== item.badge) ch.remove();
+        });
+        stack.appendChild(item.row);
+      });
+
+      rows.forEach((item, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === rows.length - 1;
+        const prevItem = idx > 0 ? rows[idx - 1] : null;
+        const nextItem = !isLast ? rows[idx + 1] : null;
+
+        const deltaBelow = nextItem ? Math.max(0, item.measuredWidth - nextItem.measuredWidth) : 999;
+        // Top tag always curves away at bottom-left cleanly (unless nearly identical width leaves <4px step)
+        let blRadius = defaultBottomLeftR;
+        if (!isLast) {
+          if (deltaBelow < 4) {
+            blRadius = 0;
+          } else if (deltaBelow < defaultBottomLeftR + 6) {
+            blRadius = Math.max(4, Math.round(deltaBelow * 0.55));
+          }
+        }
+
+        const trRadius = isFirst ? cornerR : 0;
+        item.badge.style.setProperty('border-top-left-radius', '0', 'important');
+        item.badge.style.setProperty('border-top-right-radius', `${trRadius}px`, 'important');
+        item.badge.style.setProperty('border-bottom-right-radius', '0', 'important');
+        item.badge.style.setProperty('border-bottom-left-radius', `${blRadius}px`, 'important');
+
+        if (prevItem && item.bg === prevItem.bg) {
+          item.badge.style.setProperty('border-top', '1px solid rgba(255, 255, 255, 0.24)', 'important');
+        } else {
+          item.badge.style.removeProperty('border-top');
+        }
+
+        if (isFirst) {
+          const tlFillet = createConcaveFilletSvg(item.bg, filletR);
+          tlFillet.setAttribute('class', 'ai-badge-dock-fillet-tl');
+          tlFillet.style.setProperty('position', 'absolute', 'important');
+          tlFillet.style.setProperty('top', '0', 'important');
+          tlFillet.style.setProperty('right', 'calc(100% - 0.5px)', 'important');
+          item.row.appendChild(tlFillet);
+        } else if (prevItem) {
+          const deltaAbove = Math.max(0, prevItem.measuredWidth - item.measuredWidth);
+          const prevBlRadius = parseFloat(prevItem.badge.style.getPropertyValue('border-bottom-left-radius') || '0') || 0;
+          const availForFillet = Math.max(0, deltaAbove - prevBlRadius);
+          const stepFilletR = Math.min(filletR, Math.floor(availForFillet));
+          if (stepFilletR >= 3) {
+            const stepFillet = createConcaveFilletSvg(item.bg, stepFilletR);
+            stepFillet.setAttribute('class', 'ai-badge-dock-fillet-tl');
+            stepFillet.style.setProperty('position', 'absolute', 'important');
+            stepFillet.style.setProperty('top', '0', 'important');
+            stepFillet.style.setProperty('right', 'calc(100% - 0.5px)', 'important');
+            item.row.appendChild(stepFillet);
+          }
+        }
+
+        if (isLast && cornerR <= Math.max(layout.stackHeightEstimate, singleMinHeight)) {
+          const brFillet = createConcaveFilletSvg(item.bg, filletR);
+          brFillet.setAttribute('class', 'ai-badge-dock-fillet-br');
+          brFillet.style.setProperty('position', 'absolute', 'important');
+          brFillet.style.setProperty('top', 'calc(100% - 0.5px)', 'important');
+          brFillet.style.setProperty('right', '0', 'important');
+          item.row.appendChild(brFillet);
+        }
+      });
+    };
+
+    applySteppedCurvature();
+    return {
+      dock,
+      itemBadges: rows.map((r) => r.badge),
+      finalizeLayout: applySteppedCurvature
+    };
   }
 
   function createImageBadgeElement(entry, index, fallbackColor) {

@@ -43,9 +43,21 @@ img.ai-detected.fvf-hover-active {
 .ai-badge-dock-stack {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-end;
   gap: 0;
-  overflow: hidden;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-sizing: border-box;
+}
+
+.ai-badge-dock-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  width: fit-content;
   margin: 0;
   padding: 0;
   border: 0;

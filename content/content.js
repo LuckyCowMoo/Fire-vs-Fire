@@ -3412,6 +3412,7 @@ let lastContextMenuPoint = null;
 let lastContextMenuResolvedImage = null;
 let lastContextMenuResolvedText = null;
 let lastContextMenuCandidates = [];
+let lastRightPointerDown = null;
 
 const REPORT_MEDIA_CARD_SELECTOR = [
   'ytd-thumbnail',
@@ -3498,22 +3499,29 @@ function getEffectiveImageHitRect(img) {
   if (rect && rect.width >= 16 && rect.height >= 16) {
     return rect;
   }
-  if (typeof img.closest === 'function') {
-    const tightWrap = img.closest(REPORT_TIGHT_MEDIA_SELECTOR);
-    if (tightWrap) {
-      const tr = tightWrap.getBoundingClientRect();
+  // Walk upward through collapsed wrappers (e.g. display:none yt-image inside ytd-thumbnail)
+  let cur = img.parentElement;
+  for (let depth = 0; cur && depth < 6; depth += 1) {
+    const isTight = typeof cur.matches === 'function' && cur.matches(REPORT_TIGHT_MEDIA_SELECTOR);
+    if (isTight && typeof cur.getBoundingClientRect === 'function') {
+      const tr = cur.getBoundingClientRect();
       if (tr && tr.width >= 16 && tr.height >= 16) return tr;
     }
-    const card = img.closest(REPORT_MEDIA_CARD_SELECTOR);
-    if (card) {
-      const video = card.querySelector('video');
-      if (video) {
-        const vr = video.getBoundingClientRect();
-        if (vr && vr.width >= 16 && vr.height >= 16) return vr;
+    const isCard = typeof cur.matches === 'function' && cur.matches(REPORT_MEDIA_CARD_SELECTOR);
+    if (isCard) {
+      if (typeof cur.querySelector === 'function') {
+        const video = cur.querySelector('video');
+        if (video && typeof video.getBoundingClientRect === 'function') {
+          const vr = video.getBoundingClientRect();
+          if (vr && vr.width >= 16 && vr.height >= 16) return vr;
+        }
       }
-      const cr = card.getBoundingClientRect();
-      if (cr && cr.width >= 16 && cr.height >= 16) return cr;
+      if (typeof cur.getBoundingClientRect === 'function') {
+        const cr = cur.getBoundingClientRect();
+        if (cr && cr.width >= 16 && cr.height >= 16) return cr;
+      }
     }
+    cur = cur.parentElement;
   }
   return rect;
 }
@@ -3810,7 +3818,18 @@ function sendContextMenuUpdate(payload) {
   }).catch(() => {});
 }
 
-document.addEventListener('contextmenu', (evt) => {
+window.addEventListener('pointerdown', (evt) => {
+  if (evt && evt.button === 2) {
+    lastRightPointerDown = {
+      x: evt.clientX,
+      y: evt.clientY,
+      target: evt.target,
+      at: Date.now()
+    };
+  }
+}, { capture: true, passive: true });
+
+window.addEventListener('contextmenu', (evt) => {
   lastContextMenuPoint = { x: evt.clientX, y: evt.clientY };
   lastContextMenuTarget = evt.target;
   const resolvedImg = findTargetImageFromPoint(evt.clientX, evt.clientY, evt.target);
@@ -4679,6 +4698,7 @@ function resetState() {
   lastContextMenuResolvedImage = null;
   lastContextMenuResolvedText = null;
   lastContextMenuCandidates = [];
+  lastRightPointerDown = null;
   updateHoverHandlerAttachment();
 }
 
@@ -4838,6 +4858,7 @@ function findReportImageCandidates(x, y, directTarget, srcUrl) {
   }
 
   // Visible DOM stack at (x, y) for unclassified (false negative) images
+  let hitOverlaySurface = false;
   if (hasCoords && typeof document.elementsFromPoint === 'function') {
     let elements = [];
     try {
@@ -4846,7 +4867,17 @@ function findReportImageCandidates(x, y, directTarget, srcUrl) {
     for (let i = 0; i < elements.length; i++) {
       const el = elements[i];
       if (!el || !el.isConnected) continue;
-      if (el.tagName?.toLowerCase() === 'img') {
+      const tag = el.tagName ? el.tagName.toLowerCase() : '';
+      if (
+        tag === 'video' ||
+        tag === 'canvas' ||
+        tag === 'ytd-video-preview' ||
+        el.id === 'video-preview' ||
+        el.id === 'mouseover-overlay'
+      ) {
+        hitOverlaySurface = true;
+      }
+      if (tag === 'img') {
         registerImg(el, i, false);
       } else if (el.querySelectorAll) {
         const imgs = el.querySelectorAll('img');
@@ -4854,11 +4885,25 @@ function findReportImageCandidates(x, y, directTarget, srcUrl) {
           const im = imgs[j];
           const r = getEffectiveImageHitRect(im);
           if (rectContainsOrNearPoint(r, x, y, 8)) {
-            // Allow hidden tracked siblings inside a hovered card (e.g., behind <video>)
-            const isTracked = elementToItemId.has(im) || processedImages.has(im);
-            registerImg(im, i + 1, isTracked);
+            const isTight = typeof im.closest === 'function' && Boolean(im.closest(REPORT_TIGHT_MEDIA_SELECTOR));
+            const allowHiddenImg = elementToItemId.has(im) || processedImages.has(im) || isTight;
+            registerImg(im, i + 1, allowHiddenImg);
           }
         }
+      }
+    }
+  }
+
+  // Universal fallback: if an overlay (<video>, <canvas>, floating #video-preview) hid or detached
+  // the underlying <img> from elementsFromPoint (e.g. display:none thumbnail), test all <img> bounds at (x, y).
+  if (hasCoords && (hitOverlaySurface || scoredByImg.size === 0) && typeof document.querySelectorAll === 'function') {
+    const allImgs = document.querySelectorAll('img');
+    for (let i = 0; i < allImgs.length; i++) {
+      const im = allImgs[i];
+      if (!im || !im.isConnected || scoredByImg.has(im)) continue;
+      const r = getEffectiveImageHitRect(im);
+      if (rectContainsOrNearPoint(r, x, y, 8)) {
+        registerImg(im, 4, true);
       }
     }
   }
@@ -5153,8 +5198,15 @@ async function openCommunityReportModal(srcUrl) {
   const existing = document.getElementById('fvf-community-report-backdrop');
   if (existing) existing.remove();
 
-  let candidates = lastContextMenuPoint
-    ? collectReportCandidates(lastContextMenuPoint.x, lastContextMenuPoint.y, lastContextMenuTarget, srcUrl)
+  const effectivePoint = lastContextMenuPoint
+    || (lastRightPointerDown && (Date.now() - lastRightPointerDown.at < 10000) ? lastRightPointerDown : null)
+    || (lastPointerState ? { x: lastPointerState.clientX, y: lastPointerState.clientY } : null);
+  const effectiveTarget = lastContextMenuTarget
+    || (lastRightPointerDown ? lastRightPointerDown.target : null)
+    || (lastPointerState ? lastPointerState.target : null);
+
+  let candidates = effectivePoint
+    ? collectReportCandidates(effectivePoint.x, effectivePoint.y, effectiveTarget, srcUrl)
     : [];
   if (candidates.length === 0 && Array.isArray(lastContextMenuCandidates) && lastContextMenuCandidates.length > 0) {
     candidates = lastContextMenuCandidates.filter((c) => !c.el || c.el.isConnected);

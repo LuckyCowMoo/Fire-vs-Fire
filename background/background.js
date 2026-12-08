@@ -1602,6 +1602,13 @@ ext.runtime.onInstalled.addListener((details) => {
   }
 });
 
+if (ext.runtime && ext.runtime.onStartup) {
+  ext.runtime.onStartup.addListener(() => {
+    syncCommunityReportContextMenu().catch(() => {});
+    syncBlurContextMenu().catch(() => {});
+  });
+}
+
 (async function ensureMaxCaptureQualityAndInvestigatorDefaults() {
   try {
     const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
@@ -2503,80 +2510,82 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 const COMMUNITY_REPORTS_HF_REPO = 'LuckyCow/fvf-community-reports';
 
-async function syncCommunityReportContextMenu() {
-  if (!ext.contextMenus || !ext.contextMenus.create) return;
-  let enabled = false;
-  try {
-    const res = await ext.storage.local.get(['communityReportingEnabled']);
-    enabled = Boolean(res?.communityReportingEnabled);
-  } catch (_) {}
+const menuSyncChains = new Map();
 
-  try {
-    await new Promise((resolve) => {
+function syncSerializedContextMenuItem({ id, title, readEnabled, onBeforeApply }) {
+  const prev = menuSyncChains.get(id) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      if (!ext.contextMenus || !ext.contextMenus.create) return;
+      let enabled = false;
       try {
-        const p = ext.contextMenus.remove('report-misclassification', () => {
-          void ext.runtime.lastError;
+        enabled = Boolean(await readEnabled());
+      } catch (_) {}
+      if (typeof onBeforeApply === 'function') {
+        onBeforeApply(enabled);
+      }
+      await new Promise((resolve) => {
+        try {
+          const p = ext.contextMenus.remove(id, () => {
+            void ext.runtime.lastError;
+            resolve();
+          });
+          if (p && typeof p.then === 'function') p.then(resolve).catch(resolve);
+        } catch (_) {
           resolve();
+        }
+      });
+      if (enabled) {
+        await new Promise((resolve) => {
+          try {
+            ext.contextMenus.create(
+              { id, title, contexts: ['all'] },
+              () => {
+                void ext.runtime.lastError;
+                resolve();
+              }
+            );
+          } catch (e) {
+            console.warn(`[ContextMenu] create(${id}) failed:`, e);
+            resolve();
+          }
         });
-        if (p && typeof p.then === 'function') p.then(resolve).catch(resolve);
-      } catch (_) {
-        resolve();
       }
     });
-  } catch (_) {}
+  menuSyncChains.set(id, next);
+  return next;
+}
 
-  if (enabled) {
-    try {
-      ext.contextMenus.create({
-        id: 'report-misclassification',
-        title: 'Report incorrect FvF classification',
-        contexts: ['all']
-      }, () => { void ext.runtime.lastError; });
-    } catch (e) {
-      console.warn('[CommunityReport] Context menu create failed:', e);
+function syncCommunityReportContextMenu() {
+  return syncSerializedContextMenuItem({
+    id: 'report-misclassification',
+    title: 'Report incorrect FvF classification',
+    readEnabled: async () => {
+      const res = await ext.storage.local.get(['communityReportingEnabled']);
+      return Boolean(res?.communityReportingEnabled);
     }
-  }
+  });
 }
 
 let manualBlurContextMenuEnabled = false;
 
-async function syncBlurContextMenu() {
-  if (!ext.contextMenus || !ext.contextMenus.create) return;
-  let enabled = false;
-  try {
-    const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
-    if (storageArea && storageArea.get) {
-      const res = await storageArea.get(['enableManualBlurContextMenu']);
-      enabled = Boolean(res?.enableManualBlurContextMenu);
-    }
-  } catch (_) {}
-  manualBlurContextMenuEnabled = enabled;
-
-  try {
-    await new Promise((resolve) => {
-      try {
-        const p = ext.contextMenus.remove('toggle-blur', () => {
-          void ext.runtime.lastError;
-          resolve();
-        });
-        if (p && typeof p.then === 'function') p.then(resolve).catch(resolve);
-      } catch (_) {
-        resolve();
+function syncBlurContextMenu() {
+  return syncSerializedContextMenuItem({
+    id: 'toggle-blur',
+    title: 'Toggle AI blur',
+    readEnabled: async () => {
+      const storageArea = ext.storage && (ext.storage.sync || ext.storage.local);
+      if (storageArea && storageArea.get) {
+        const res = await storageArea.get(['enableManualBlurContextMenu']);
+        return Boolean(res?.enableManualBlurContextMenu);
       }
-    });
-  } catch (_) {}
-
-  if (enabled) {
-    try {
-      ext.contextMenus.create({
-        id: 'toggle-blur',
-        title: 'Toggle AI blur',
-        contexts: ['all']
-      }, () => { void ext.runtime.lastError; });
-    } catch (e) {
-      console.warn('Context menu create failed:', e);
+      return false;
+    },
+    onBeforeApply: (enabled) => {
+      manualBlurContextMenuEnabled = enabled;
     }
-  }
+  });
 }
 
 syncCommunityReportContextMenu().catch(() => {});

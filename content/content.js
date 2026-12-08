@@ -5105,9 +5105,103 @@ function findReportTextCandidates(x, y, directTarget) {
   return candidates.slice(0, 2);
 }
 
+const REPORT_ENCLOSING_CARD_SELECTOR = [
+  'ytd-rich-item-renderer',
+  'ytd-video-renderer',
+  'ytd-compact-video-renderer',
+  'ytd-grid-video-renderer',
+  'ytd-reel-item-renderer',
+  'ytd-playlist-panel-video-renderer',
+  'yt-lockup-view-model',
+  'article',
+  'figure',
+  '[role="article"]'
+].join(', ');
+
+function findEnclosingCardPrimaryImage(directTarget, x, y) {
+  const hasCoords = typeof x === 'number' && typeof y === 'number' && !(x === 0 && y === 0);
+  const probeNodes = [];
+  if (directTarget && directTarget.isConnected) probeNodes.push(directTarget);
+  if (hasCoords && typeof document.elementsFromPoint === 'function') {
+    try {
+      const stack = document.elementsFromPoint(x, y) || [];
+      for (let i = 0; i < Math.min(stack.length, 8); i++) {
+        if (stack[i] && !probeNodes.includes(stack[i])) probeNodes.push(stack[i]);
+      }
+    } catch (_) {}
+  }
+
+  let card = null;
+  for (let i = 0; i < probeNodes.length; i++) {
+    const node = probeNodes[i];
+    if (!node || typeof node.closest !== 'function') continue;
+    const found = node.closest(REPORT_ENCLOSING_CARD_SELECTOR);
+    if (!found || found.closest('#fvf-community-report-backdrop')) continue;
+    const cr = typeof found.getBoundingClientRect === 'function' ? found.getBoundingClientRect() : null;
+    // Skip giant full-page <article> wrappers; only treat compact media cards as card-scoped
+    if (cr && cr.width > 0 && cr.height > 0 && cr.height <= 950 && cr.width <= 1300) {
+      card = found;
+      break;
+    }
+  }
+  if (!card || typeof card.querySelectorAll !== 'function') return null;
+
+  const imgs = card.querySelectorAll('img');
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < imgs.length; i++) {
+    const im = imgs[i];
+    if (!im || !im.isConnected || isHoverPreviewOverlayImage(im)) continue;
+    const r = getEffectiveImageHitRect(im);
+    const w = (r && r.width > 0 ? r.width : 0) || im.naturalWidth || 0;
+    const h = (r && r.height > 0 ? r.height : 0) || im.naturalHeight || 0;
+    // Ignore tiny icons and channel avatars (<= 64px)
+    if (w < 96 || h < 54) continue;
+
+    if (hasCoords && r && r.width > 0 && r.height > 0) {
+      const distY = Math.max(0, r.top - y, y - r.bottom);
+      const distX = Math.max(0, r.left - x, x - r.right);
+      if (distY > 360 || distX > 420) continue;
+    }
+
+    const resolvedSrc = getResolvedReportImageSrc(im, '');
+    if (!resolvedSrc) continue;
+
+    let score = Math.min(400, Math.round(Math.sqrt(w * h)));
+    const trackedId = elementToItemId.get(im);
+    if (trackedId && itemResults.get(trackedId)?.modality === 'image') score += 450;
+    if (im.classList && im.classList.contains('ai-detected')) score += 200;
+    if (processedImages.has(im)) score += 120;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = {
+        kind: 'image',
+        el: im,
+        src: resolvedSrc,
+        score,
+        summary: extractImageClassificationSummary(im, resolvedSrc)
+      };
+    }
+  }
+
+  return best;
+}
+
 function collectReportCandidates(x, y, directTarget, srcUrl) {
   const imageCandidates = findReportImageCandidates(x, y, directTarget, srcUrl);
   const textCandidates = findReportTextCandidates(x, y, directTarget);
+
+  // Card-aware Slide 1: if the user right-clicked a video title / card footer (where the
+  // browser context menu always opens cleanly), include the enclosing card's primary thumbnail
+  // so Slide 1 lets them pick either the thumbnail or the text in one click.
+  if (imageCandidates.length === 0) {
+    const cardImage = findEnclosingCardPrimaryImage(directTarget, x, y);
+    if (cardImage) {
+      imageCandidates.push(cardImage);
+    }
+  }
 
   // Merge keeping top distinct targets; when both image and text exist under the cursor,
   // both are returned so Slide 1 asks the user to clarify.

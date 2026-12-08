@@ -2811,7 +2811,13 @@ enabledInput.addEventListener('change', async () => {
   updateHeaderStatus();
   if (!enabledInput.checked) {
     try {
-      await ext.runtime.sendMessage({ type: 'CANCEL_ALL' });
+      await ext.runtime.sendMessage({ type: 'CANCEL_ALL', unloadModels: true });
+      const tabs = await ext.tabs.query({});
+      await Promise.all(
+        (tabs || []).map((tab) =>
+          ext.tabs.sendMessage(tab.id, { type: 'CANCEL_ALL_CLASSIFICATIONS' }).catch(() => {})
+        )
+      );
     } catch (_) {}
     setRunState(false, 0);
   }

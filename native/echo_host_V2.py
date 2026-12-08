@@ -3998,6 +3998,8 @@ def main() -> None:
                 job_key = msg.get('jobId') or msg.get('requestId')
                 if job_key == 'ALL':
                     priority_engine.cancel_all()
+                if bool(msg.get('unloadModels', False)):
+                    memory_manager.unload_all()
                 send_message({
                     'ok': True,
                     'type': 'jobCancelled',

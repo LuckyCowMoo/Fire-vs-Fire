@@ -1201,11 +1201,13 @@ if (ext.windows) {
 
 let masterEnabled = true;
 
-function cancelAllNativeWork() {
+function cancelAllNativeWork(options = {}) {
+  const unloadModels = Boolean(options && options.unloadModels);
   sendToNativeFireAndForget({
     version: 2,
     type: 'cancelJob',
     jobId: 'ALL',
+    unloadModels,
     timestamp: Date.now()
   });
   setExactRemainingItemCount(0);
@@ -1243,7 +1245,7 @@ ext.storage.onChanged.addListener((changes, area) => {
   if (changes.enabled) {
     masterEnabled = Boolean(changes.enabled.newValue);
     if (!masterEnabled) {
-      cancelAllNativeWork();
+      cancelAllNativeWork({ unloadModels: true });
     }
   }
   if (changes.enableManualBlurContextMenu) {
@@ -2536,7 +2538,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'CANCEL_ALL') {
-    cancelAllNativeWork();
+    cancelAllNativeWork({ unloadModels: Boolean(message.unloadModels) });
     sendResponse({ ok: true });
     return false;
   }

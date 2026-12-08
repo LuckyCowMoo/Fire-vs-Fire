@@ -5012,6 +5012,8 @@ function findReportTextCandidates(x, y, directTarget) {
       el: el || null,
       itemId: itemIdOverride === '__selection__' ? key : (itemIdOverride || (el && elementToItemId.get(el)) || key),
       text: clean,
+      isClassified,
+      isSelection: itemIdOverride === '__selection__',
       score: score + (isClassified ? 300 : 0) + (summary.wasFlagged ? 150 : 0),
       summary
     });
@@ -5191,7 +5193,7 @@ function findEnclosingCardPrimaryImage(directTarget, x, y) {
 
 function collectReportCandidates(x, y, directTarget, srcUrl) {
   const imageCandidates = findReportImageCandidates(x, y, directTarget, srcUrl);
-  const textCandidates = findReportTextCandidates(x, y, directTarget);
+  let textCandidates = findReportTextCandidates(x, y, directTarget);
 
   // Card-aware Slide 1: if the user right-clicked a video title / card footer (where the
   // browser context menu always opens cleanly), include the enclosing card's primary thumbnail
@@ -5201,6 +5203,15 @@ function collectReportCandidates(x, y, directTarget, srcUrl) {
     if (cardImage) {
       imageCandidates.push(cardImage);
     }
+  }
+
+  // If an image is available and the text is shorter than the global minTextLength filter
+  // (and wasn't classified or explicitly highlighted), skip Slide 1 and go straight to the image.
+  if (imageCandidates.length > 0 && textCandidates.length > 0) {
+    const minLen = getMinTextLength();
+    textCandidates = textCandidates.filter(
+      (c) => c.isClassified || c.isSelection || (c.text && c.text.length >= minLen)
+    );
   }
 
   // Merge keeping top distinct targets; when both image and text exist under the cursor,

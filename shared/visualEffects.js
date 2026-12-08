@@ -1368,7 +1368,7 @@
 
     // Top-left concave outward fillet flush against the top edge
     const tlFillet = createConcaveFilletSvg(resolvedColors[0], filletR);
-    tlFillet.className = 'ai-badge-dock-fillet-tl';
+    tlFillet.setAttribute('class', 'ai-badge-dock-fillet-tl');
     tlFillet.style.setProperty('position', 'absolute', 'important');
     tlFillet.style.setProperty('top', '0', 'important');
     tlFillet.style.setProperty('right', 'calc(100% - 0.5px)', 'important');
@@ -1377,7 +1377,7 @@
     // Bottom-right concave outward fillet flush against the right edge
     if (cornerR <= Math.max(layout.stackHeightEstimate, singleMinHeight)) {
       const brFillet = createConcaveFilletSvg(resolvedColors[resolvedColors.length - 1], filletR);
-      brFillet.className = 'ai-badge-dock-fillet-br';
+      brFillet.setAttribute('class', 'ai-badge-dock-fillet-br');
       brFillet.style.setProperty('position', 'absolute', 'important');
       brFillet.style.setProperty('top', 'calc(100% - 0.5px)', 'important');
       brFillet.style.setProperty('right', '0', 'important');

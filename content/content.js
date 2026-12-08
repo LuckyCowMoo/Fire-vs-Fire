@@ -4550,7 +4550,11 @@ function reapplyVisualEffects() {
 
   // Apply visible viewport items immediately so toggling or switching libraries feels instant.
   for (let i = 0; i < viewportIds.length; i++) {
-    applyStylesForItem(viewportIds[i], { skipDomFallback: true });
+    try {
+      applyStylesForItem(viewportIds[i], { skipDomFallback: true });
+    } catch (err) {
+      if (settings.verboseLogs) console.warn('[AI Detector] Failed to reapply styles:', err);
+    }
   }
 
   if (!deferredIds.length) return;
@@ -4561,7 +4565,11 @@ function reapplyVisualEffects() {
     if (gen !== reapplyEffectsGen || isBellowsCollectorActive()) return;
     const end = Math.min(deferredIds.length, cursor + CHUNK_SIZE);
     while (cursor < end) {
-      applyStylesForItem(deferredIds[cursor], { skipDomFallback: true });
+      try {
+        applyStylesForItem(deferredIds[cursor], { skipDomFallback: true });
+      } catch (err) {
+        if (settings.verboseLogs) console.warn('[AI Detector] Failed to reapply deferred styles:', err);
+      }
       cursor += 1;
     }
     if (cursor < deferredIds.length) {

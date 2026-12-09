@@ -1401,7 +1401,16 @@ def list_models(
     }
     if check_updates:
         try:
-            response['updates'] = _compute_update_status(force_remote=force_update_check, timeout=2.5)
+            if force_update_check:
+                response['updates'] = _compute_update_status(force_remote=True, timeout=2.5)
+            else:
+                now = time.time()
+                cached_updates = _last_update_status_cache
+                is_fresh = cached_updates is not None and (now - _last_update_status_time) < _UPDATE_STATUS_CACHE_TTL
+                if cached_updates is not None:
+                    response['updates'] = copy.deepcopy(cached_updates)
+                if not is_fresh:
+                    _schedule_background_update_check()
         except Exception as exc:
             log(f"[Updater] Failed piggybacked update check in list_models: {exc}")
     if request_id:
@@ -3203,6 +3212,29 @@ def _compare_classifiers_with_release(
 _last_update_status_cache: Optional[Dict[str, Any]] = None
 _last_update_status_time: float = 0.0
 _UPDATE_STATUS_CACHE_TTL = 60.0
+_update_check_lock = threading.Lock()
+_update_check_in_progress = False
+
+
+def _schedule_background_update_check() -> None:
+    """Refresh update status cache on a daemon thread without blocking the IPC loop."""
+    global _update_check_in_progress
+    with _update_check_lock:
+        if _update_check_in_progress:
+            return
+        _update_check_in_progress = True
+
+    def _bg_check() -> None:
+        global _update_check_in_progress
+        try:
+            _compute_update_status(force_remote=False, timeout=2.5)
+        except Exception as exc:
+            log(f"[Updater] Background update check failed: {exc}")
+        finally:
+            with _update_check_lock:
+                _update_check_in_progress = False
+
+    threading.Thread(target=_bg_check, name="FvF-UpdateCheck", daemon=True).start()
 
 
 def _invalidate_update_status_cache() -> None:
@@ -3818,7 +3850,17 @@ def main() -> None:
             # ------------------------------------------------------------------
             elif mtype == 'checkUpdate' or mtype == 'checkNativeHostUpdate':
                 req_id = msg.get('requestId')
-                send_message(check_for_host_updates(req_id, force=bool(msg.get('force', True))))
+                force_chk = bool(msg.get('force', True))
+                def _run_check_update(rid=req_id, fchk=force_chk):
+                    try:
+                        send_message(check_for_host_updates(rid, force=fchk))
+                    except Exception as exc:
+                        log(f"[Updater] Unhandled checkUpdate error: {exc}")
+                        err_resp = {'ok': False, 'error': str(exc)}
+                        if rid:
+                            err_resp['requestId'] = rid
+                        send_message(err_resp)
+                threading.Thread(target=_run_check_update, daemon=True).start()
                 continue
 
             elif mtype == 'applyUpdate' or mtype == 'applyNativeHostUpdate':
@@ -3827,11 +3869,26 @@ def main() -> None:
                 continue
 
             elif mtype == 'listModels':
-                send_message(list_models(
-                    msg.get('requestId'),
-                    check_updates=bool(msg.get('checkUpdates', False)),
-                    force_update_check=bool(msg.get('forceUpdateCheck', False)),
-                ))
+                req_id = msg.get('requestId')
+                chk_upd = bool(msg.get('checkUpdates', False))
+                force_upd = bool(msg.get('forceUpdateCheck', False))
+                if force_upd:
+                    def _run_list_models(rid=req_id, cupd=chk_upd):
+                        try:
+                            send_message(list_models(rid, check_updates=cupd, force_update_check=True))
+                        except Exception as exc:
+                            log(f"[Models] Unhandled listModels error: {exc}")
+                            err_resp = {'ok': False, 'error': str(exc)}
+                            if rid:
+                                err_resp['requestId'] = rid
+                            send_message(err_resp)
+                    threading.Thread(target=_run_list_models, daemon=True).start()
+                else:
+                    send_message(list_models(
+                        req_id,
+                        check_updates=chk_upd,
+                        force_update_check=False,
+                    ))
                 continue
 
             elif mtype == 'getOfficialCatalog':
@@ -4120,7 +4177,16 @@ def main() -> None:
             # ------------------------------------------------------------------
             elif mtype == 'bellowsPreflight':
                 req_id = msg.get('requestId')
-                send_message(bellows_preflight(BaseClassifier.get_system_memory_info(), req_id))
+                def _run_bellows_preflight(rid=req_id):
+                    try:
+                        send_message(bellows_preflight(BaseClassifier.get_system_memory_info(), rid))
+                    except Exception as exc:
+                        log(f"[Bellows] Preflight error: {exc}")
+                        err_resp = {'ok': False, 'error': str(exc)}
+                        if rid:
+                            err_resp['requestId'] = rid
+                        send_message(err_resp)
+                threading.Thread(target=_run_bellows_preflight, daemon=True).start()
                 continue
 
             elif mtype == 'bellowsCheckEthics':

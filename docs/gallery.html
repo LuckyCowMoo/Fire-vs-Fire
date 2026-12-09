@@ -5,12 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Fire vs Fire - Image Library Gallery</title>
     <link rel="icon" type="image/svg+xml" href="./assets/icon-red.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap"
-      rel="stylesheet"
-    />
     <link rel="stylesheet" href="./styles.css?v=2.2.0" />
     <link rel="stylesheet" href="./gallery.css?v=1.2.0" />
   </head>
@@ -74,7 +68,7 @@
         </div>
         <div class="lightbox-stage">
           <button type="button" id="lightbox-prev-btn" class="lightbox-nav-btn lightbox-prev-btn" aria-label="Previous image">&lsaquo;</button>
-          <img id="lightbox-img" alt="" />
+          <img id="lightbox-img" alt="" decoding="async" />
           <button type="button" id="lightbox-next-btn" class="lightbox-nav-btn lightbox-next-btn" aria-label="Next image">&rsaquo;</button>
         </div>
       </div>

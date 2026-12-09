@@ -2,7 +2,7 @@
 # Packages Fire vs Fire into release-ready zip archives for GitHub Releases
 
 param(
-    [string]$Version = "1.10"
+    [string]$Version = "1.11"
 )
 
 $ErrorActionPreference = 'Stop'

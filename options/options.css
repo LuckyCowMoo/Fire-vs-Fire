@@ -360,6 +360,65 @@ h1, h2, h3, strong {
   }
 }
 
+.particle--smoke {
+  border-radius: 50%;
+  transform-origin: center center;
+  animation-name: particleSmokeRise, particleMomentum;
+  animation-timing-function: var(--smoke-ease, cubic-bezier(0.25, 0.46, 0.45, 0.94)), cubic-bezier(0.22, 0.61, 0.36, 1);
+  animation-duration: var(--smoke-dur, 1.1s), var(--mom-dur, 1.1s);
+  animation-fill-mode: forwards, forwards;
+}
+
+.particle--smoke-ember {
+  border-radius: 50% 50% 35% 35%;
+  animation-name: particleSnuffedEmber, particleMomentum;
+}
+
+@keyframes particleSmokeRise {
+  0% {
+    transform: translate(-50%, -50%) scale(var(--s0, 0.55)) rotate(0deg);
+    opacity: var(--op0, 0.55);
+  }
+  28% {
+    opacity: var(--op1, 0.48);
+  }
+  100% {
+    transform: translate(calc(-50% + var(--tx, 0px)), calc(-50% + var(--ty, -65px))) scale(var(--s1, 2.2)) rotate(var(--rot, 25deg));
+    opacity: 0;
+  }
+}
+
+@keyframes particleSnuffedEmber {
+  0% {
+    transform: translate(-50%, -50%) scale(0.95);
+    opacity: 0.95;
+    filter: brightness(1.1);
+  }
+  38% {
+    opacity: 0.72;
+    filter: saturate(0.2) brightness(0.55);
+  }
+  100% {
+    transform: translate(calc(-50% + var(--tx, 0px)), calc(-50% + var(--ty, -52px))) scale(0.35);
+    opacity: 0;
+    filter: saturate(0) brightness(0.3);
+  }
+}
+
+.fvf-flame-canvas {
+  position: absolute;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.fvf-light-halo {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 50%;
+  mix-blend-mode: screen;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .category-panel--drop-in,
   .particle {

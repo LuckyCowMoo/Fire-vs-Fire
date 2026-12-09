@@ -117,6 +117,20 @@ function sendBridgeMessage(action, payload = {}, timeoutMs = 20000) {
   });
 }
 
+function loadWebFontsIfHttp() {
+  try {
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+      return;
+    }
+    if (document.querySelector('link[data-fvf-webfonts="1"]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.dataset.fvfWebfonts = '1';
+    link.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap';
+    document.head.appendChild(link);
+  } catch (_) {}
+}
+
 function initEmberCanvas() {
   const canvas = document.getElementById('ember-webgl-canvas');
   if (!canvas) return;
@@ -141,11 +155,20 @@ function initEmberCanvas() {
     hue: 12 + Math.random() * 34
   }));
 
-  function renderFrame() {
+  let rafId = null;
+  let lastFrameAt = 0;
+
+  function renderFrame(now) {
+    rafId = null;
+    if (document.hidden) return;
+    const elapsed = lastFrameAt ? (now - lastFrameAt) : 16.67;
+    lastFrameAt = now;
+    const dtScale = Math.min(3, Math.max(0.1, elapsed / 16.67));
+
     ctx.clearRect(0, 0, width, height);
     for (const p of embers) {
-      p.x += p.vx;
-      p.y += p.vy;
+      p.x += p.vx * dtScale;
+      p.y += p.vy * dtScale;
       if (p.x > width + 20) p.x = -10;
       if (p.y < -20) p.y = height + 10;
 
@@ -159,9 +182,19 @@ function initEmberCanvas() {
       ctx.arc(p.x, p.y, p.r * 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
-    requestAnimationFrame(renderFrame);
+    rafId = requestAnimationFrame(renderFrame);
   }
-  requestAnimationFrame(renderFrame);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && rafId === null) {
+      lastFrameAt = 0;
+      rafId = requestAnimationFrame(renderFrame);
+    }
+  });
+
+  if (!document.hidden) {
+    rafId = requestAnimationFrame(renderFrame);
+  }
 }
 
 const state = {
@@ -305,6 +338,7 @@ function buildCardElement(item) {
 
   const img = document.createElement('img');
   img.loading = 'lazy';
+  img.decoding = 'async';
   img.src = item.thumbUrl || '';
   img.alt = item.name || item.imageKey;
   stage.appendChild(img);
@@ -649,19 +683,29 @@ function initInfiniteScroll() {
     observer.observe(sentinel);
   }
 
+  let scrollCheckRaf = null;
   window.addEventListener(
     'scroll',
     () => {
-      if (!state.isLoading && state.hasMore && isSentinelNearViewport()) {
-        loadGalleryPage({ append: true }).catch(() => {});
-      }
+      if (scrollCheckRaf !== null || state.isLoading || !state.hasMore) return;
+      scrollCheckRaf = requestAnimationFrame(() => {
+        scrollCheckRaf = null;
+        if (!state.isLoading && state.hasMore && isSentinelNearViewport()) {
+          loadGalleryPage({ append: true }).catch(() => {});
+        }
+      });
     },
     { passive: true }
   );
 }
 
 async function initGallery() {
-  initEmberCanvas();
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      initEmberCanvas();
+    });
+  });
+  requestAnimationFrame(loadWebFontsIfHttp);
   initInfiniteScroll();
 
   const selectEl = document.getElementById('gallery-library-select');
@@ -794,8 +838,15 @@ async function initGallery() {
     }
   });
 
-  await populateLibraryDropdown().catch(() => {});
-  await resetAndLoadGallery().catch(() => {});
+  if (state.libraryId) {
+    await Promise.all([
+      populateLibraryDropdown().catch(() => {}),
+      resetAndLoadGallery().catch(() => {})
+    ]);
+  } else {
+    await populateLibraryDropdown().catch(() => {});
+    await resetAndLoadGallery().catch(() => {});
+  }
 }
 
 if (document.readyState === 'loading') {

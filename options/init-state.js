@@ -31,8 +31,11 @@
       ext.storage.local.get(['fvf_last_host_connected']).then((res) => {
         if (typeof res?.fvf_last_host_connected === 'boolean') {
           const isConn = res.fvf_last_host_connected;
-          localStorage.setItem('fvf_last_host_connected', String(isConn));
-          applyState(isConn);
+          const nextVal = String(isConn);
+          if (localStorage.getItem('fvf_last_host_connected') !== nextVal) {
+            localStorage.setItem('fvf_last_host_connected', nextVal);
+            applyState(isConn);
+          }
         }
       }).catch(() => {});
     }

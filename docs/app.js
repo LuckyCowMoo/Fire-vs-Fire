@@ -1385,41 +1385,130 @@ function goToScreen(stepNumber) {
 // VOLUMETRIC 3D TILT, PORTAL PARALLAX & EMBER PARTICLE ENGINE
 // ============================================================================
 
-function applyTiltToElement(el) {
-  if (el.dataset.tiltBound) return;
+function loadWebFontsIfHttp() {
+  try {
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+      return;
+    }
+    if (document.querySelector('link[data-fvf-webfonts="1"]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.dataset.fvfWebfonts = '1';
+    link.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap';
+    document.head.appendChild(link);
+  } catch (_) {}
+}
+
+const activeGlassCardRectInvalidators = new Set();
+let globalRectInvalidationBound = false;
+
+function ensureGlobalRectInvalidation() {
+  if (globalRectInvalidationBound) return;
+  globalRectInvalidationBound = true;
+  const invalidateAll = () => {
+    activeGlassCardRectInvalidators.forEach((fn) => fn());
+  };
+  window.addEventListener('scroll', invalidateAll, { passive: true });
+  window.addEventListener('resize', invalidateAll, { passive: true });
+}
+
+function bindGlassCardPointerEffects(el) {
+  if (!el || el.dataset.tiltBound) return;
   el.dataset.tiltBound = 'true';
-  el.addEventListener('pointermove', (e) => {
-    const rect = el.getBoundingClientRect();
-    const px = (e.clientX - rect.left) / rect.width - 0.5;
-    const py = (e.clientY - rect.top) / rect.height - 0.5;
-    el.style.transform = `perspective(1100px) rotateX(${(-py * 5.5).toFixed(2)}deg) rotateY(${(px * 5.5).toFixed(2)}deg)`;
-  });
-  el.addEventListener('pointerleave', () => {
-    el.style.transform = 'perspective(1100px) rotateX(0deg) rotateY(0deg)';
-  });
-}
+  ensureGlobalRectInvalidation();
 
-function refreshAllTilts() {
-  document.querySelectorAll('[data-tilt]').forEach(applyTiltToElement);
-}
+  const hasTilt = el.hasAttribute('data-tilt');
+  const isQuadrant = el.classList.contains('modality-quadrant');
+  const perspectivePx = isQuadrant ? 1800 : 1400;
+  const maxDeg = isQuadrant ? 2.4 : 4.2;
 
-function initVolumetric3DEffects() {
-  window.addEventListener(
+  let cachedRect = null;
+  let rafId = null;
+  let leaveTimer = null;
+  let lastClientX = 0;
+  let lastClientY = 0;
+
+  activeGlassCardRectInvalidators.add(() => {
+    cachedRect = null;
+  });
+
+  const applyFrame = () => {
+    rafId = null;
+    const rect = cachedRect || el.getBoundingClientRect();
+    cachedRect = rect;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+    const mx = lastClientX - rect.left;
+    const my = lastClientY - rect.top;
+    el.style.setProperty('--mouse-x', `${mx.toFixed(1)}px`);
+    el.style.setProperty('--mouse-y', `${my.toFixed(1)}px`);
+
+    if (hasTilt) {
+      const px = Math.max(-0.5, Math.min(0.5, mx / rect.width - 0.5));
+      const py = Math.max(-0.5, Math.min(0.5, my / rect.height - 0.5));
+      el.style.transform = `perspective(${perspectivePx}px) rotateX(${(-py * maxDeg).toFixed(2)}deg) rotateY(${(px * maxDeg).toFixed(2)}deg)`;
+    }
+  };
+
+  el.addEventListener('pointerenter', (e) => {
+    if (leaveTimer !== null) {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    }
+    cachedRect = el.getBoundingClientRect();
+    if (hasTilt) {
+      el.classList.add('is-tilting');
+    }
+    lastClientX = e.clientX;
+    lastClientY = e.clientY;
+    if (rafId === null) {
+      rafId = requestAnimationFrame(applyFrame);
+    }
+  });
+
+  el.addEventListener(
     'pointermove',
     (e) => {
-      document.querySelectorAll('.glass-card-3d').forEach((card) => {
-        const rect = card.getBoundingClientRect();
-        const mx = e.clientX - rect.left;
-        const my = e.clientY - rect.top;
-        card.style.setProperty('--mouse-x', `${mx}px`);
-        card.style.setProperty('--mouse-y', `${my}px`);
-      });
+      if (leaveTimer !== null) {
+        clearTimeout(leaveTimer);
+        leaveTimer = null;
+      }
+      if (hasTilt && !el.classList.contains('is-tilting')) {
+        el.classList.add('is-tilting');
+      }
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+      if (rafId === null) {
+        rafId = requestAnimationFrame(applyFrame);
+      }
     },
     { passive: true }
   );
 
-  refreshAllTilts();
+  el.addEventListener('pointerleave', () => {
+    cachedRect = null;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (hasTilt) {
+      el.classList.remove('is-tilting');
+      el.style.transform = `perspective(${perspectivePx}px) rotateX(0deg) rotateY(0deg)`;
+      leaveTimer = setTimeout(() => {
+        leaveTimer = null;
+        if (!el.classList.contains('is-tilting')) {
+          el.style.transform = '';
+        }
+      }, 260);
+    }
+  });
+}
 
+function refreshAllTilts() {
+  document.querySelectorAll('.glass-card-3d, [data-tilt]').forEach(bindGlassCardPointerEffects);
+}
+
+function initEmbersCanvas() {
   const canvas = document.getElementById('ember-webgl-canvas');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
@@ -1443,11 +1532,20 @@ function initVolumetric3DEffects() {
     hue: 12 + Math.random() * 34
   }));
 
-  function renderFrame() {
+  let rafId = null;
+  let lastFrameAt = 0;
+
+  function renderFrame(now) {
+    rafId = null;
+    if (document.hidden) return;
+    const elapsed = lastFrameAt ? (now - lastFrameAt) : 16.67;
+    lastFrameAt = now;
+    const dtScale = Math.min(3, Math.max(0.1, elapsed / 16.67));
+
     ctx.clearRect(0, 0, width, height);
     for (const p of embers) {
-      p.x += p.vx;
-      p.y += p.vy;
+      p.x += p.vx * dtScale;
+      p.y += p.vy * dtScale;
       if (p.x > width + 20) p.x = -10;
       if (p.y < -20) p.y = height + 10;
 
@@ -1461,9 +1559,28 @@ function initVolumetric3DEffects() {
       ctx.arc(p.x, p.y, p.r * 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
-    requestAnimationFrame(renderFrame);
+    rafId = requestAnimationFrame(renderFrame);
   }
-  requestAnimationFrame(renderFrame);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && rafId === null) {
+      lastFrameAt = 0;
+      rafId = requestAnimationFrame(renderFrame);
+    }
+  });
+
+  if (!document.hidden) {
+    rafId = requestAnimationFrame(renderFrame);
+  }
+}
+
+function initVolumetric3DEffects() {
+  refreshAllTilts();
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      initEmbersCanvas();
+    });
+  });
 }
 
 // ============================================================================
@@ -1507,9 +1624,13 @@ function updateNativeHostInstallInstructions() {
 }
 
 function init() {
+  const pageOpenedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let lastFocusRefreshAt = 0;
+
   updateNativeHostInstallInstructions();
   initVolumetric3DEffects();
   renderModalityQuadrants();
+  requestAnimationFrame(loadWebFontsIfHttp);
 
   // Screen 1 buttons
   const dlNativeBtn = document.getElementById('download-native-host-btn');
@@ -1640,28 +1761,33 @@ function init() {
 
   // Auto-scan local classifiers every 6 seconds on Screen 2
   setInterval(() => {
-    if (currentScreen === 2 && !document.hidden) {
+    if (currentScreen === 2 && !document.hidden && activeDownloads.size === 0 && activeHolds.size === 0) {
       loadOfficialModelsCatalog(false).catch(() => {});
     }
   }, 6000);
 
   // Auto-refresh when tab regains focus or visibility (so dropping files updates immediately)
-  window.addEventListener('focus', () => {
-    if (currentScreen === 2) {
-      loadOfficialModelsCatalog(true).catch(() => {});
-    }
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && currentScreen === 2) {
-      loadOfficialModelsCatalog(true).catch(() => {});
-    }
-  });
+  const handleTabReenterRefresh = () => {
+    if (currentScreen !== 2 || document.hidden) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - pageOpenedAt < 3000 || now - lastFocusRefreshAt < 3000) return;
+    lastFocusRefreshAt = now;
+    loadOfficialModelsCatalog(false).catch(() => {});
+  };
+  window.addEventListener('focus', handleTabReenterRefresh);
+  document.addEventListener('visibilitychange', handleTabReenterRefresh);
 
-  // Immediate check on startup: load catalog and verify host connection without delay
-  loadOfficialModelsCatalog(true).catch(() => {});
-  checkBridgeAndNativeStatus().catch(() => {});
-  loadImageLibraries().catch(() => {});
-  loadSystemStorageInfo().catch(() => {});
+  // Fast cached catalog check immediately, then stagger non-blocking host/library/storage queries
+  loadOfficialModelsCatalog(false).catch(() => {});
+  setTimeout(() => {
+    checkBridgeAndNativeStatus().catch(() => {});
+  }, 40);
+  setTimeout(() => {
+    loadImageLibraries().catch(() => {});
+  }, 120);
+  setTimeout(() => {
+    loadSystemStorageInfo().catch(() => {});
+  }, 240);
 }
 
 // ============================================================================

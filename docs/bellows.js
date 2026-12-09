@@ -217,8 +217,8 @@ function fmtMinutes(min) {
   return `~${(min / 60).toFixed(1)} hours`;
 }
 
-async function runPreflight() {
-  const res = await sendBridge('BELLOWS_PREFLIGHT', {}, 15000);
+async function runPreflight({ force = false } = {}) {
+  const res = await sendBridge('BELLOWS_PREFLIGHT', { force: Boolean(force) }, 15000);
   if (!res || !res.ok) {
     const blocker = document.getElementById('preflight-blocker-msg');
     blocker.hidden = false;
@@ -885,6 +885,20 @@ function startStatusPolling() {
   bellowsState.pollTimer = setInterval(poll, 2000);
 }
 
+function loadWebFontsIfHttp() {
+  try {
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+      return;
+    }
+    if (document.querySelector('link[data-fvf-webfonts="1"]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.dataset.fvfWebfonts = '1';
+    link.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap';
+    document.head.appendChild(link);
+  } catch (_) {}
+}
+
 function initAmbientEmbers() {
   const canvas = document.getElementById('ember-webgl-canvas');
   if (!canvas) return;
@@ -904,11 +918,21 @@ function initAmbientEmbers() {
     r: 1.2 + Math.random() * 2.5,
     a: 0.2 + Math.random() * 0.55
   }));
-  const step = () => {
+
+  let rafId = null;
+  let lastFrameAt = 0;
+
+  const step = (now) => {
+    rafId = null;
+    if (document.hidden) return;
+    const elapsed = lastFrameAt ? (now - lastFrameAt) : 16.67;
+    lastFrameAt = now;
+    const dtScale = Math.min(3, Math.max(0.1, elapsed / 16.67));
+
     ctx.clearRect(0, 0, w, h);
     for (const p of embers) {
-      p.x += p.vx;
-      p.y += p.vy;
+      p.x += p.vx * dtScale;
+      p.y += p.vy * dtScale;
       if (p.x > w + 16) p.x = -10;
       if (p.y < -16) p.y = h + 10;
       const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4.5);
@@ -920,13 +944,28 @@ function initAmbientEmbers() {
       ctx.arc(p.x, p.y, p.r * 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
-    requestAnimationFrame(step);
+    rafId = requestAnimationFrame(step);
   };
-  requestAnimationFrame(step);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && rafId === null) {
+      lastFrameAt = 0;
+      rafId = requestAnimationFrame(step);
+    }
+  });
+
+  if (!document.hidden) {
+    rafId = requestAnimationFrame(step);
+  }
 }
 
 function initBellows() {
-  initAmbientEmbers();
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      initAmbientEmbers();
+    });
+  });
+  requestAnimationFrame(loadWebFontsIfHttp);
   const params = new URLSearchParams(window.location.search);
   const initMod = params.get('modality');
   if (initMod === 'text' || initMod === 'image') {
@@ -952,7 +991,7 @@ function initBellows() {
     }
   });
 
-  document.getElementById('preflight-refresh-btn')?.addEventListener('click', runPreflight);
+  document.getElementById('preflight-refresh-btn')?.addEventListener('click', () => runPreflight({ force: true }));
   document.getElementById('preflight-proceed-btn')?.addEventListener('click', () => goBellowsStep(2));
   document.getElementById('step2-back-btn')?.addEventListener('click', () => goBellowsStep(1));
   document.getElementById('step3-back-btn')?.addEventListener('click', () => goBellowsStep(2));
@@ -1068,39 +1107,41 @@ function initBellows() {
     document.getElementById('cleanup-prompt-box').innerHTML = `<strong style="color:#a7f3d0;">✓ Deleted temporary caches and raw datasets (freed ${res?.freed_mb || 0} MB). Your trained classifier remains installed!</strong>`;
   });
 
-  runPreflight().then(() => {
-    const activeJob = bellowsState.preflight?.active_job;
-    const activeStates = ['initializing', 'downloading_backbone', 'unpacking_dataset', 'running', 'exporting'];
-    if (params.get('resume') === '1' || (activeJob && activeStates.includes(activeJob.state))) {
-      bellowsState.jobId = params.get('jobId') || activeJob?.job_id;
-      if (bellowsState.jobId) {
-        goBellowsStep(5);
-        startStatusPolling();
-      }
-    } else if (activeJob && activeJob.state === 'failed' && activeJob.job_id) {
-      const blocker = document.getElementById('preflight-blocker-msg');
-      if (blocker && blocker.hidden) {
-        blocker.hidden = false;
-        blocker.innerHTML = '';
-        blocker.appendChild(
-          document.createTextNode(
-            `Previous training job “${activeJob.model_name || activeJob.job_id}” failed with its dataset still saved. `
-          )
-        );
-        const resumeFailedBtn = document.createElement('button');
-        resumeFailedBtn.type = 'button';
-        resumeFailedBtn.className = 'btn-ember-outline';
-        resumeFailedBtn.style.marginLeft = '10px';
-        resumeFailedBtn.textContent = 'Open & Retry Failed Job →';
-        resumeFailedBtn.addEventListener('click', () => {
-          bellowsState.jobId = activeJob.job_id;
+  setTimeout(() => {
+    runPreflight().then(() => {
+      const activeJob = bellowsState.preflight?.active_job;
+      const activeStates = ['initializing', 'downloading_backbone', 'unpacking_dataset', 'running', 'exporting'];
+      if (params.get('resume') === '1' || (activeJob && activeStates.includes(activeJob.state))) {
+        bellowsState.jobId = params.get('jobId') || activeJob?.job_id;
+        if (bellowsState.jobId) {
           goBellowsStep(5);
           startStatusPolling();
-        });
-        blocker.appendChild(resumeFailedBtn);
+        }
+      } else if (activeJob && activeJob.state === 'failed' && activeJob.job_id) {
+        const blocker = document.getElementById('preflight-blocker-msg');
+        if (blocker && blocker.hidden) {
+          blocker.hidden = false;
+          blocker.innerHTML = '';
+          blocker.appendChild(
+            document.createTextNode(
+              `Previous training job “${activeJob.model_name || activeJob.job_id}” failed with its dataset still saved. `
+            )
+          );
+          const resumeFailedBtn = document.createElement('button');
+          resumeFailedBtn.type = 'button';
+          resumeFailedBtn.className = 'btn-ember-outline';
+          resumeFailedBtn.style.marginLeft = '10px';
+          resumeFailedBtn.textContent = 'Open & Retry Failed Job →';
+          resumeFailedBtn.addEventListener('click', () => {
+            bellowsState.jobId = activeJob.job_id;
+            goBellowsStep(5);
+            startStatusPolling();
+          });
+          blocker.appendChild(resumeFailedBtn);
+        }
       }
-    }
-  });
+    });
+  }, 40);
 }
 
 if (document.readyState === 'loading') {

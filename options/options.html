@@ -458,6 +458,36 @@
       </div>
       <div id="particle-back-layer" class="particle-layer particle-layer--behind" aria-hidden="true"></div>
     </main>
+    <svg width="0" height="0" style="position:absolute;pointer-events:none;" aria-hidden="true">
+      <defs id="fvf-heat-defs">
+        <filter id="fvf-heat-shimmer-filter" x="-20%" y="-40%" width="140%" height="180%" color-interpolation-filters="sRGB">
+          <feTurbulence
+            id="fvf-heat-turbulence"
+            type="fractalNoise"
+            baseFrequency="0.014 0.095"
+            numOctaves="2"
+            seed="3"
+            stitchTiles="stitch"
+            result="noise"
+          />
+          <feOffset
+            id="fvf-heat-offset"
+            in="noise"
+            dx="0"
+            dy="0"
+            result="shiftedNoise"
+          />
+          <feDisplacementMap
+            id="fvf-heat-displacement"
+            in="SourceGraphic"
+            in2="shiftedNoise"
+            scale="0"
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+      </defs>
+    </svg>
     <div id="particle-layer" class="particle-layer" aria-hidden="true"></div>
     <script src="../shared/visualEffects.js"></script>
     <script src="../shared/ensembles.js"></script>

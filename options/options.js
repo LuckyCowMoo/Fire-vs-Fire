@@ -260,50 +260,220 @@ function fireMotionProfile() {
   };
 }
 
+const pointEmberLayers = new WeakMap();
+let lastSliderShimmerAt = 0;
+
+function ensurePointEmberState(targetLayer) {
+  let st = pointEmberLayers.get(targetLayer);
+  if (!st) {
+    st = { embers: [], canvas: null, ctx: null, running: false, width: 0, height: 0, dpr: 1 };
+    pointEmberLayers.set(targetLayer, st);
+  }
+  const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
+    ? targetLayer.getBoundingClientRect()
+    : { left: 0, top: 0, width: 800, height: 1200 };
+  const width = Math.max(1, Math.ceil(layerRect.width || targetLayer.clientWidth || 800));
+  const height = Math.max(1, Math.ceil(layerRect.height || targetLayer.clientHeight || 1200));
+  const dpr = Math.min(typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1, 2);
+
+  if (!st.canvas) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'fvf-flame-canvas';
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    st.canvas = canvas;
+    st.ctx = ctx;
+    st.width = 0;
+    st.height = 0;
+    targetLayer.appendChild(canvas);
+  }
+
+  if (st.width !== width || st.height !== height || st.dpr !== dpr) {
+    st.width = width;
+    st.height = height;
+    st.dpr = dpr;
+    st.canvas.width = Math.max(1, Math.round(width * dpr));
+    st.canvas.height = Math.max(1, Math.round(height * dpr));
+    st.canvas.style.width = `${width}px`;
+    st.canvas.style.height = `${height}px`;
+    if (typeof st.ctx.setTransform === 'function') {
+      st.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+
+  return { st, layerRect };
+}
+
+function pointEmberColorRgba(em, p, alpha) {
+  const a = alpha.toFixed(3);
+  if (em.rgb) {
+    const { r, g, b } = em.rgb;
+    if (p < 0.25) {
+      return `rgba(${Math.min(255, Math.round(r * 0.65 + 90))}, ${Math.min(255, Math.round(g * 0.65 + 90))}, ${Math.min(255, Math.round(b * 0.65 + 90))}, ${a})`;
+    }
+    if (p < 0.68) {
+      return `rgba(${r}, ${g}, ${b}, ${a})`;
+    }
+    return `rgba(${Math.round(r * 0.7)}, ${Math.round(g * 0.7)}, ${Math.round(b * 0.7)}, ${a})`;
+  }
+  if (p < 0.3) return `rgba(255, 201, 107, ${a})`;
+  if (p < 0.68) return `rgba(255, 139, 43, ${a})`;
+  return `rgba(200, 60, 16, ${a})`;
+}
+
+function startPointEmberLoop(targetLayer, st) {
+  if (st.running) return;
+  st.running = true;
+  let lastAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  function tick(now) {
+    const dtSec = Math.min(0.05, Math.max(0.008, (now - lastAt) / 1000));
+    const dtNorm = dtSec * 60;
+    lastAt = now;
+
+    st.ctx.clearRect(0, 0, st.width, st.height);
+    st.ctx.save();
+    st.ctx.globalCompositeOperation = 'lighter';
+
+    for (let i = st.embers.length - 1; i >= 0; i -= 1) {
+      const em = st.embers[i];
+      em.life += dtSec;
+      const p = em.life / em.maxLife;
+      if (p >= 1) {
+        st.embers.splice(i, 1);
+        continue;
+      }
+
+      const isBallistic = em.kind === 'ballistic';
+      const drag = em.drag || 0.962;
+      const curl = isBallistic ? 0 : (Math.sin(now * em.freq + em.seed) * 0.042 + Math.cos(now * em.freq * 0.57 + em.seed * 1.3) * 0.028) * dtNorm;
+      em.vx = (em.vx + curl) * Math.pow(drag, dtNorm);
+      em.vy = em.vy * Math.pow(drag, dtNorm) + em.buoyancy * dtNorm;
+      em.x += em.vx * dtNorm;
+      em.y += em.vy * dtNorm;
+
+      const fade = p < 0.15 ? (p / 0.15) : Math.max(0, 1 - (p - 0.15) / 0.85);
+      if (isBallistic) {
+        const tailX = em.x - em.vx * 3.0;
+        const tailY = em.y - em.vy * 3.0;
+        const grad = st.ctx.createLinearGradient(tailX, tailY, em.x, em.y);
+        const alpha = Math.max(0, 1 - p);
+        grad.addColorStop(0, pointEmberColorRgba(em, 0.95, 0));
+        grad.addColorStop(0.55, pointEmberColorRgba(em, Math.min(1, p + 0.15), alpha * 0.85));
+        grad.addColorStop(1, em.rgb ? pointEmberColorRgba(em, 0.1, alpha) : `rgba(255, 250, 228, ${alpha.toFixed(3)})`);
+        st.ctx.beginPath();
+        st.ctx.moveTo(tailX, tailY);
+        st.ctx.lineTo(em.x, em.y);
+        st.ctx.strokeStyle = grad;
+        st.ctx.lineWidth = Math.max(1.1, em.size * 0.72);
+        st.ctx.lineCap = 'round';
+        st.ctx.stroke();
+        continue;
+      }
+
+      const breathe = 0.55 + 0.45 * Math.sin(now * 0.014 + em.seed);
+      const alpha = Math.min(0.92, fade * breathe);
+
+      st.ctx.fillStyle = pointEmberColorRgba(em, p, alpha * 0.38);
+      st.ctx.fillRect(em.x - em.size, em.y - em.size, em.size * 2, em.size * 2);
+
+      st.ctx.fillStyle = pointEmberColorRgba(em, Math.max(0, p - 0.12), Math.min(0.95, alpha * 0.92));
+      st.ctx.fillRect(em.x - em.size * 0.48, em.y - em.size * 0.48, em.size * 0.96, em.size * 0.96);
+    }
+
+    st.ctx.restore();
+
+    if (st.embers.length > 0) {
+      requestAnimationFrame(tick);
+    } else {
+      st.running = false;
+      if (st.canvas) {
+        st.canvas.remove();
+        st.canvas = null;
+        st.ctx = null;
+        st.width = 0;
+        st.height = 0;
+      }
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+
 function spawnParticles(clientX, clientY, options = {}) {
-  const targetLayer = options.layer || particleLayerEl;
+  const targetLayer = options.layer || particleLayerEl || particleBackLayerEl;
   if (prefersReducedMotion || !targetLayer) return;
   if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
 
-  const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
-    ? targetLayer.getBoundingClientRect()
-    : { left: 0, top: 0 };
+  const ready = ensurePointEmberState(targetLayer);
+  if (!ready) return;
+  const { st, layerRect } = ready;
   const originLeft = Number.isFinite(layerRect.left) ? layerRect.left : 0;
   const originTop = Number.isFinite(layerRect.top) ? layerRect.top : 0;
 
-  const count = options.count ?? 8;
-  const sizeScale = particleSizeScale(options.intensity);
-  const spread = options.spread ?? 14;
+  const intensity = Math.max(0, Math.min(1, options.intensity ?? 0.5));
+  const count = options.count ?? Math.max(1, Math.round(1 + intensity * 6));
+  const sizeScale = 0.48 + 1.05 * intensity;
+  const spread = options.spread ?? (6 + intensity * 8);
+  const isCustomPalette =
+    (options.colorPicker && options.baseRgb) ||
+    (Array.isArray(options.colors) && options.colors !== PARTICLE_COLORS && options.colors.length > 0);
 
   for (let i = 0; i < count; i += 1) {
-    const particle = document.createElement('span');
-    particle.className = options.className ? `particle ${options.className}` : 'particle';
-
     const angle = Math.random() * Math.PI * 2;
     const radius = Math.random() * spread;
-    const offsetX = Math.cos(angle) * radius;
-    const offsetY = Math.sin(angle) * radius;
-    const width = (2 + Math.random() * 4) * sizeScale;
-    const height = width * (1.45 + Math.random() * 1.35);
-    const motion = fireMotionProfile();
-    const color = pickParticleColor(options);
-
-    particle.style.left = `${(clientX - originLeft) + offsetX}px`;
-    particle.style.top = `${(clientY - originTop) + offsetY}px`;
-    particle.style.width = `${width}px`;
-    particle.style.height = `${height}px`;
-    particle.style.background = color;
-    particle.style.boxShadow = `0 0 ${(4 + Math.random() * 6) * sizeScale}px ${color}`;
-    particle.style.setProperty('--tx0', `${motion.tx0}px`);
-    particle.style.setProperty('--ty0', `${motion.ty0}px`);
-    particle.style.setProperty('--tx', `${motion.tx}px`);
-    particle.style.setProperty('--ty', `${motion.ty}px`);
-    particle.style.animationDuration = `${motion.duration}s`;
-    particle.style.animationTimingFunction = motion.ease;
-
-    targetLayer.appendChild(particle);
-    particle.addEventListener('animationend', () => particle.remove(), { once: true });
+    const x = (clientX - originLeft) + Math.cos(angle) * radius;
+    const y = (clientY - originTop) + Math.sin(angle) * radius * 0.65;
+    let rgb = null;
+    if (isCustomPalette) {
+      rgb = parseCssColorToRgb(pickParticleColor(options));
+    }
+    st.embers.push({
+      kind: 'cinder',
+      x,
+      y,
+      vx: (Math.random() - 0.5) * (0.35 + 1.0 * intensity),
+      vy: -(0.16 + 0.85 * intensity + Math.random() * (0.25 + 0.35 * intensity)),
+      life: 0,
+      maxLife: (0.34 + 0.52 * intensity) + Math.random() * 0.25,
+      rgb,
+      size: (1.05 + Math.random() * 1.1) * sizeScale,
+      seed: Math.random() * Math.PI * 2,
+      freq: 0.008 + Math.random() * 0.008,
+      drag: 0.962,
+      buoyancy: -(0.04 + 0.055 * intensity + Math.random() * 0.025)
+    });
   }
+
+  if (intensity >= 0.65) {
+    const chance = (intensity - 0.55) / 0.45;
+    const ballisticCount = Math.random() < chance ? (intensity >= 0.88 ? 2 : 1) : 0;
+    for (let i = 0; i < ballisticCount; i += 1) {
+      let rgb = null;
+      if (isCustomPalette) {
+        rgb = parseCssColorToRgb(pickParticleColor(options));
+      }
+      st.embers.push({
+        kind: 'ballistic',
+        x: (clientX - originLeft) + (Math.random() - 0.5) * 6,
+        y: (clientY - originTop) + (Math.random() - 0.5) * 4,
+        vx: (Math.random() - 0.5) * (3.0 + 3.2 * intensity),
+        vy: -(1.5 + 2.2 * intensity + Math.random() * 1.4),
+        life: 0,
+        maxLife: 0.52 + 0.35 * intensity + Math.random() * 0.2,
+        rgb,
+        size: (1.35 + Math.random() * 0.7) * sizeScale,
+        seed: Math.random() * Math.PI * 2,
+        freq: 0,
+        drag: 0.984,
+        buoyancy: 0.095 + 0.045 * intensity
+      });
+    }
+  }
+
+  startPointEmberLoop(targetLayer, st);
 }
 
 const shieldTimers = new WeakMap();
@@ -359,68 +529,82 @@ function spawnParticlesBehindComponent(element, options = {}) {
     return;
   }
 
+  const colors = options.colors ?? getParticleColorsForElement(element);
+  const isMaster = Boolean(options.isMaster) || (options.count ?? 0) >= 40;
+  const areaScale = Math.sqrt(Math.max(1, rect.width * rect.height));
+  const autoCount = Math.min(34, Math.max(9, Math.round((rect.width + rect.height) / 22 + areaScale / 8)));
+  const emberCount = isMaster
+    ? 46
+    : (options.count ? Math.min(34, Math.max(9, Math.round(options.count * 0.65))) : autoCount);
+  const isLarge = !isMaster && ((options.intensity ?? 1) > 1.05 || (options.count ?? 0) >= 30 || rect.width >= 180);
+  const strength = isMaster ? 1.75 : (isLarge ? 1.25 : 1.0);
+
+  runCandleShadowLight(element, targetLayer, {
+    intensity: isMaster ? 1.2 : (isLarge ? 0.85 : 0.65),
+    maxRadius: isMaster ? 290 : (isLarge ? 225 : 185),
+    durationMs: isMaster ? 1100 : 820,
+    colors
+  });
+  runWarmHeatShimmer(element, {
+    maxScale: isMaster ? 56.0 : (isLarge ? 36.0 : 32.0),
+    durationMs: isMaster ? 1200 : 980,
+    riseDist: isMaster ? 125 : (isLarge ? 88 : 78),
+    bandHeight: isMaster ? 38 : 28,
+    boxW: isMaster ? Math.min(rect.width + 54, 240) : Math.min(rect.width + 24, 210)
+  });
+  runWoodEmbers(element, targetLayer, {
+    count: emberCount,
+    strength,
+    durationMs: isMaster ? 1350 : 950,
+    ...(isMaster ? { padX: 110, padTop: 145, padBottom: 70 } : {}),
+    subtleRimGlow: isMaster,
+    allowSoftPop: true,
+    noStreaks: true,
+    colors
+  });
+
+  if (element.classList && element.classList.contains('category-tile') && element.dataset && element.dataset.catIndex != null) {
+    activeCategoryShieldIndex = parseInt(element.dataset.catIndex, 10);
+    activeCategoryShieldUntil = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 1040;
+  }
+}
+
+function spawnSmokeBehindComponent(element, options = {}) {
+  const targetLayer = particleBackLayerEl || particleLayerEl;
+  if (prefersReducedMotion || !targetLayer || !element || !element.getBoundingClientRect) return;
+
+  const rect = element.getBoundingClientRect();
+  if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+    return;
+  }
+
   const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
     ? targetLayer.getBoundingClientRect()
     : { left: 0, top: 0 };
   const originLeft = Number.isFinite(layerRect.left) ? layerRect.left : 0;
   const originTop = Number.isFinite(layerRect.top) ? layerRect.top : 0;
 
+  const isMaster = Boolean(
+    options.isMaster ||
+    (element.classList && element.classList.contains('master-capsule-switch')) ||
+    (element.querySelector && element.querySelector('#enabled'))
+  );
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
   const halfW = Math.max(1, rect.width / 2);
   const halfH = Math.max(1, rect.height / 2);
-  const areaScale = Math.sqrt(Math.max(1, rect.width * rect.height));
-  const autoCount = Math.min(72, Math.max(8, Math.round((rect.width + rect.height) / 14 + areaScale / 5.5)));
-  const count = options.count ?? autoCount;
-  const colors = options.colors ?? getParticleColorsForElement(element);
-  const particleOptions = { ...options, colors };
-  const sizeScale = particleSizeScale(options.intensity);
   let maxDurMs = 0;
 
-  const REACH_TOP = 112;
-  const REACH_SIDE = 42;
-  const REACH_BOTTOM = 6;
-  const hasDeadZone = rect.width > REACH_SIDE * 2 && rect.height > REACH_TOP + REACH_BOTTOM;
+  // Combined Snuffed Embers & Ash + Subtle Charcoal Haze with varied dark-to-ash cloud shading
+  const ashCloudCount = isMaster ? 22 : 10;
+  const hazeCloudCount = isMaster ? 12 : 5;
+  const emberCount = isMaster ? 14 : 5;
+  const totalCount = ashCloudCount + hazeCloudCount + emberCount;
+  const sparkColors = options.colors ?? getParticleColorsForElement(element);
 
-  for (let i = 0; i < count; i += 1) {
-    let px = rect.left + Math.random() * rect.width;
-    let py = rect.top + Math.random() * rect.height;
-
-    if (hasDeadZone) {
-      let tries = 0;
-      while (
-        tries < 12 &&
-        px > rect.left + REACH_SIDE &&
-        px < rect.right - REACH_SIDE &&
-        py > rect.top + REACH_TOP &&
-        py < rect.bottom - REACH_BOTTOM
-      ) {
-        px = rect.left + Math.random() * rect.width;
-        py = rect.top + Math.random() * rect.height;
-        tries += 1;
-      }
-      if (
-        px > rect.left + REACH_SIDE &&
-        px < rect.right - REACH_SIDE &&
-        py > rect.top + REACH_TOP &&
-        py < rect.bottom - REACH_BOTTOM
-      ) {
-        const topArea = rect.width * REACH_TOP;
-        const sideArea = Math.max(0, rect.height - REACH_TOP) * REACH_SIDE * 2;
-        const roll = Math.random() * (topArea + sideArea);
-        if (roll < topArea) {
-          px = rect.left + Math.random() * rect.width;
-          py = rect.top + Math.random() * REACH_TOP;
-        } else {
-          const onLeft = Math.random() < 0.5;
-          px = onLeft
-            ? rect.left + Math.random() * REACH_SIDE
-            : rect.right - Math.random() * REACH_SIDE;
-          py = rect.top + REACH_TOP + Math.random() * Math.max(1, rect.height - REACH_TOP);
-        }
-      }
-    }
-
+  for (let i = 0; i < totalCount; i += 1) {
+    const px = rect.left + Math.random() * rect.width;
+    const py = rect.top + Math.random() * rect.height;
     let dx = px - cx;
     let dy = py - cy;
     let len = Math.hypot(dx, dy);
@@ -434,61 +618,930 @@ function spawnParticlesBehindComponent(element, options = {}) {
     const ny = dy / len;
     const radialRatio = Math.min(1, Math.hypot(dx / halfW, dy / halfH));
 
-    const speed = ((16 + Math.random() * 28) / 3) * (0.45 + 0.55 * radialRatio);
-    const pushX = nx * speed + (Math.random() - 0.5) * 3.3;
-    const pushY = ny * (speed * 0.4);
+    const isEmber = i < emberCount;
+    const isHaze = !isEmber && i < emberCount + hazeCloudCount;
 
-    const motion = fireMotionProfile();
-    if (motion.duration * 1000 > maxDurMs) maxDurMs = motion.duration * 1000;
+    const pushScale = isMaster ? (isHaze ? 0.95 : 1.3) : (isHaze ? 0.65 : 0.95);
+    const speed = ((14 + Math.random() * 20) / 3) * pushScale * (0.45 + 0.55 * radialRatio);
+    const pushX = nx * speed + (Math.random() - 0.5) * (isMaster ? 6 : 4);
+    const pushY = ny * (speed * 0.36);
+
+    const dur = isHaze
+      ? (isMaster ? 1.15 + Math.random() * 0.55 : 1.0 + Math.random() * 0.5)
+      : (isMaster ? 0.88 + Math.random() * 0.5 : 0.76 + Math.random() * 0.45);
+    if (dur * 1000 > maxDurMs) maxDurMs = dur * 1000;
+
+    const rise = isHaze
+      ? (isMaster ? 46 + Math.random() * 44 : 36 + Math.random() * 30)
+      : (isMaster ? 54 + Math.random() * 52 : 42 + Math.random() * 38);
+    const drift = (Math.random() - 0.5) * (isMaster ? 44 : 32);
+
     const particle = document.createElement('span');
-    particle.className = 'particle particle--behind';
 
-    const width = (2 + Math.random() * 4) * sizeScale;
-    const height = width * (1.45 + Math.random() * 1.35);
-    const color = pickParticleColor(particleOptions);
+    if (isEmber) {
+      particle.className = 'particle particle--smoke particle--smoke-ember';
+      const w = (isMaster ? 3.2 : 2.4) + Math.random() * (isMaster ? 3.2 : 2.4);
+      particle.style.width = `${w.toFixed(1)}px`;
+      particle.style.height = `${(w * 1.4).toFixed(1)}px`;
+      const sparkColor = pickParticleColor({ colors: sparkColors });
+      particle.style.background = sparkColor;
+      particle.style.boxShadow = `0 0 ${isMaster ? 7 : 5}px ${sparkColor}`;
+      particle.style.setProperty('--op0', '0.95');
+      particle.style.setProperty('--op1', '0.72');
+    } else if (isHaze) {
+      particle.className = 'particle particle--smoke';
+      const size = (isMaster ? 20 : 15) + Math.random() * (isMaster ? 14 : 10);
+      particle.style.width = `${size.toFixed(1)}px`;
+      particle.style.height = `${(size * (0.9 + Math.random() * 0.22)).toFixed(1)}px`;
+      const g = 60 + Math.floor(Math.random() * 65);
+      particle.style.background = `radial-gradient(circle at 42% 40%, rgba(${g}, ${g}, ${g + 4}, 0.88) 0%, rgba(${Math.max(20, g - 30)}, ${Math.max(20, g - 30)}, ${Math.max(24, g - 26)}, 0.42) 55%, rgba(30, 30, 34, 0) 100%)`;
+      particle.style.filter = `blur(${isMaster ? 7.5 : 6.5}px)`;
+      particle.style.setProperty('--s0', '0.7');
+      particle.style.setProperty('--s1', isMaster ? '2.4' : '2.1');
+      particle.style.setProperty('--op0', isMaster ? '0.42' : '0.32');
+      particle.style.setProperty('--op1', isMaster ? '0.32' : '0.24');
+      particle.style.setProperty('--rot', `${((Math.random() - 0.5) * 60).toFixed(1)}deg`);
+    } else {
+      particle.className = 'particle particle--smoke';
+      const size = (isMaster ? 9 : 7) + Math.random() * (isMaster ? 9 : 7);
+      particle.style.width = `${size.toFixed(1)}px`;
+      particle.style.height = `${(size * (0.9 + Math.random() * 0.25)).toFixed(1)}px`;
+      // Broad darkness variation from deep soot-charcoal (~48) to medium ash (~148)
+      const g = Math.random() < 0.45
+        ? (48 + Math.floor(Math.random() * 44))
+        : (92 + Math.floor(Math.random() * 56));
+      particle.style.background = `radial-gradient(circle at 42% 40%, rgba(${g}, ${g}, ${g + 4}, 0.92) 0%, rgba(${Math.max(18, g - 34)}, ${Math.max(18, g - 34)}, ${Math.max(20, g - 30)}, 0.46) 55%, rgba(${Math.max(12, g - 55)}, ${Math.max(12, g - 55)}, ${Math.max(15, g - 50)}, 0) 100%)`;
+      particle.style.filter = `blur(${isMaster ? 3.5 : 3}px)`;
+      particle.style.setProperty('--s0', '0.55');
+      particle.style.setProperty('--s1', isMaster ? '2.25' : '1.95');
+      particle.style.setProperty('--op0', isMaster ? '0.62' : '0.52');
+      particle.style.setProperty('--op1', isMaster ? '0.48' : '0.38');
+      particle.style.setProperty('--rot', `${((Math.random() - 0.5) * 75).toFixed(1)}deg`);
+    }
 
     particle.style.left = `${px - originLeft}px`;
     particle.style.top = `${py - originTop}px`;
-    particle.style.width = `${width}px`;
-    particle.style.height = `${height}px`;
-    particle.style.background = color;
-    particle.style.boxShadow = `0 0 ${(4 + Math.random() * 6) * sizeScale}px ${color}`;
     particle.style.setProperty('--push-x', `${pushX.toFixed(1)}px`);
     particle.style.setProperty('--push-y', `${pushY.toFixed(1)}px`);
-    particle.style.setProperty('--tx0', `${motion.tx0.toFixed(1)}px`);
-    particle.style.setProperty('--ty0', `${motion.ty0.toFixed(1)}px`);
-    particle.style.setProperty('--tx', `${motion.tx.toFixed(1)}px`);
-    particle.style.setProperty('--ty', `${motion.ty.toFixed(1)}px`);
-    particle.style.setProperty('--fire-dur', `${motion.duration.toFixed(3)}s`);
-    particle.style.setProperty('--mom-dur', `${motion.duration.toFixed(3)}s`);
-    particle.style.setProperty('--fire-ease', motion.ease);
+    particle.style.setProperty('--tx', `${drift.toFixed(1)}px`);
+    particle.style.setProperty('--ty', `${(-rise).toFixed(1)}px`);
+    particle.style.setProperty('--smoke-dur', `${dur.toFixed(3)}s`);
+    particle.style.setProperty('--mom-dur', `${dur.toFixed(3)}s`);
 
     targetLayer.appendChild(particle);
     particle.addEventListener('animationend', (e) => {
-      if (e.animationName === 'particleFire') particle.remove();
+      if (e.animationName !== 'particleMomentum') particle.remove();
     });
   }
 
-  const shieldWait = shieldComponentDuringBurst(element, maxDurMs);
-  if (element.classList && element.classList.contains('category-tile') && element.dataset && element.dataset.catIndex != null) {
-    activeCategoryShieldIndex = parseInt(element.dataset.catIndex, 10);
-    activeCategoryShieldUntil = performance.now() + (shieldWait || 1200);
+  shieldComponentDuringBurst(element, maxDurMs);
+}
+
+const shadowRestoreMap = new WeakMap();
+let heatFilterSeq = 0;
+
+function acquireShadowTarget(el) {
+  let rec = shadowRestoreMap.get(el);
+  if (!rec) {
+    rec = {
+      origBoxShadow: el.style.boxShadow || '',
+      origFilter: el.style.filter || '',
+      shadowFilter: '',
+      shimmerFilter: '',
+      activeCount: 0
+    };
+    shadowRestoreMap.set(el, rec);
+  }
+  rec.activeCount += 1;
+  return rec;
+}
+
+function applyComposedFilter(el) {
+  const rec = shadowRestoreMap.get(el);
+  if (!rec) return;
+  const parts = [rec.origFilter, rec.shadowFilter, rec.shimmerFilter].filter(Boolean);
+  el.style.filter = parts.join(' ');
+}
+
+function releaseShadowTarget(el) {
+  const rec = shadowRestoreMap.get(el);
+  if (!rec) return;
+  rec.activeCount = Math.max(0, rec.activeCount - 1);
+  if (rec.activeCount === 0) {
+    el.style.boxShadow = rec.origBoxShadow;
+    el.style.filter = rec.origFilter;
+    shadowRestoreMap.delete(el);
   }
 }
 
-function spawnColorParticles(clientX, clientY, rgb, sliderValue = 0) {
+function createLocalEffectCanvas(element, targetLayer, { padX = 48, padTop = 115, padBottom = 28 } = {}) {
+  const rect = element.getBoundingClientRect();
+  if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+    return null;
+  }
+  const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
+    ? targetLayer.getBoundingClientRect()
+    : { left: 0, top: 0 };
+  const originLeft = Number.isFinite(layerRect.left) ? layerRect.left : 0;
+  const originTop = Number.isFinite(layerRect.top) ? layerRect.top : 0;
+
+  const width = Math.ceil(rect.width + padX * 2);
+  const height = Math.ceil(rect.height + padTop + padBottom);
+  const dpr = Math.min(typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1, 2);
+
+  const canvas = document.createElement('canvas');
+  canvas.className = 'fvf-flame-canvas';
+  canvas.width = Math.max(1, Math.round(width * dpr));
+  canvas.height = Math.max(1, Math.round(height * dpr));
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  canvas.style.left = `${(rect.left - padX - originLeft).toFixed(1)}px`;
+  canvas.style.top = `${(rect.top - padTop - originTop).toFixed(1)}px`;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+  if (typeof ctx.setTransform === 'function') {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  let radius = rect.height / 2;
+  if (typeof getComputedStyle === 'function') {
+    const cs = getComputedStyle(element);
+    const parsed = parseFloat(cs && cs.borderRadius);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      radius = parsed;
+    }
+  }
+  radius = Math.min(radius, rect.width / 2, rect.height / 2);
+
+  targetLayer.appendChild(canvas);
+  return {
+    canvas,
+    ctx,
+    width,
+    height,
+    elRect: { x: padX, y: padTop, w: rect.width, h: rect.height },
+    radius
+  };
+}
+
+function sampleRoundedRectPerimeter(elRect, radius, stepCount = 56) {
+  const { x, y, w, h } = elRect;
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  const straightW = Math.max(0, w - 2 * r);
+  const straightH = Math.max(0, h - 2 * r);
+  const cornerLen = (Math.PI * r) / 2;
+  const totalPerim = 2 * straightW + 2 * straightH + 4 * cornerLen || 1;
+  const points = [];
+
+  for (let i = 0; i < stepCount; i += 1) {
+    const u = i / stepCount;
+    let s = u * totalPerim;
+    let px = x;
+    let py = y;
+    let nx = 0;
+    let ny = -1;
+
+    if (s < straightW) {
+      // Top edge (left -> right)
+      px = x + r + s;
+      py = y;
+      nx = 0;
+      ny = -1;
+    } else if ((s -= straightW) < cornerLen) {
+      // Top-right corner
+      const a = -Math.PI / 2 + (s / (cornerLen || 1)) * (Math.PI / 2);
+      px = x + w - r + Math.cos(a) * r;
+      py = y + r + Math.sin(a) * r;
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+    } else if ((s -= cornerLen) < straightH) {
+      // Right edge (top -> bottom)
+      px = x + w;
+      py = y + r + s;
+      nx = 1;
+      ny = 0;
+    } else if ((s -= straightH) < cornerLen) {
+      // Bottom-right corner
+      const a = (s / (cornerLen || 1)) * (Math.PI / 2);
+      px = x + w - r + Math.cos(a) * r;
+      py = y + h - r + Math.sin(a) * r;
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+    } else if ((s -= cornerLen) < straightW) {
+      // Bottom edge (right -> left)
+      px = x + w - r - s;
+      py = y + h;
+      nx = 0;
+      ny = 1;
+    } else if ((s -= straightW) < cornerLen) {
+      // Bottom-left corner
+      const a = Math.PI / 2 + (s / (cornerLen || 1)) * (Math.PI / 2);
+      px = x + r + Math.cos(a) * r;
+      py = y + h - r + Math.sin(a) * r;
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+    } else if ((s -= cornerLen) < straightH) {
+      // Left edge (bottom -> top)
+      px = x;
+      py = y + h - r - s;
+      nx = -1;
+      ny = 0;
+    } else {
+      // Top-left corner
+      s -= straightH;
+      const a = Math.PI + (s / (cornerLen || 1)) * (Math.PI / 2);
+      px = x + r + Math.cos(a) * r;
+      py = y + r + Math.sin(a) * r;
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+    }
+
+    points.push({ x: px, y: py, nx, ny, u });
+  }
+  return points;
+}
+
+function parseCssColorToRgb(colorStr) {
+  if (!colorStr || typeof colorStr !== 'string') return null;
+  const s = colorStr.trim();
+  const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s);
+  if (hex3) {
+    return {
+      r: parseInt(hex3[1] + hex3[1], 16),
+      g: parseInt(hex3[2] + hex3[2], 16),
+      b: parseInt(hex3[3] + hex3[3], 16)
+    };
+  }
+  const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(s);
+  if (hex6) {
+    return {
+      r: parseInt(hex6[1], 16),
+      g: parseInt(hex6[2], 16),
+      b: parseInt(hex6[3], 16)
+    };
+  }
+  const rgbM = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/i.exec(s);
+  if (rgbM) {
+    return {
+      r: Math.min(255, Math.max(0, Math.round(Number(rgbM[1])))),
+      g: Math.min(255, Math.max(0, Math.round(Number(rgbM[2])))),
+      b: Math.min(255, Math.max(0, Math.round(Number(rgbM[3]))))
+    };
+  }
+  return null;
+}
+
+function runCandleShadowLight(element, targetLayer, opts = {}) {
+  const durationMs = opts.durationMs || 820;
+  const intensity = opts.intensity ?? 1.0;
+  const maxRadius = opts.maxRadius || 195;
+  const skipElementBoxShadow = Boolean(opts.skipElementBoxShadow);
+  const rect = opts.rectOverride || element.getBoundingClientRect();
+  if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+    return;
+  }
+
+  const lx = rect.left + rect.width / 2;
+  const ly = rect.top + rect.height / 2;
+
+  const root = (typeof document !== 'undefined' && document.querySelector)
+    ? (document.querySelector('.popup-root') || document.body)
+    : null;
+  const candidates = root && typeof root.querySelectorAll === 'function'
+    ? Array.from(root.querySelectorAll('.toggle-row, .switch, .collapsible-summary, .btn, .nav-pill-btn, .other-projects-btn, .collapsible, .field-label, .style-row-header, .category-tile, .panel-heading, .advanced-section-title, .power-col-title'))
+    : [];
+
+  const neighbors = [];
+  for (const el of candidates) {
+    if (!el || el === element) continue;
+    if (typeof el.contains === 'function' && (el.contains(element) || element.contains(el))) continue;
+    if (typeof el.getBoundingClientRect !== 'function') continue;
+    const r = el.getBoundingClientRect();
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) continue;
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dx = cx - lx;
+    const dy = cy - ly;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 4 || dist > maxRadius) continue;
+
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const att = Math.max(0, 1 - dist / maxRadius) ** 1.4;
+    const useDropShadow = el.classList && (
+      el.classList.contains('toggle-row') ||
+      el.classList.contains('collapsible-summary') ||
+      el.classList.contains('field-label') ||
+      el.classList.contains('style-row-header') ||
+      el.classList.contains('panel-heading') ||
+      el.classList.contains('advanced-section-title') ||
+      el.classList.contains('power-col-title')
+    );
+    acquireShadowTarget(el);
+    neighbors.push({ el, nx, ny, att, useDropShadow, rec: shadowRestoreMap.get(el) });
+  }
+
+  const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
+    ? targetLayer.getBoundingClientRect()
+    : { left: 0, top: 0 };
+  const originLeft = Number.isFinite(layerRect.left) ? layerRect.left : 0;
+  const originTop = Number.isFinite(layerRect.top) ? layerRect.top : 0;
+
+  const colors = opts.colors;
+  const customRgb = opts.baseRgb || (
+    (Array.isArray(colors) && colors !== PARTICLE_COLORS && colors[0])
+      ? parseCssColorToRgb(colors[0])
+      : null
+  );
+  const lightRgb = customRgb || { r: 255, g: 152, b: 46 };
+
+  const halo = document.createElement('span');
+  halo.className = 'fvf-light-halo';
+  const haloSize = Math.max(rect.width + 34, 82);
+  halo.style.width = `${haloSize.toFixed(1)}px`;
+  halo.style.height = `${haloSize.toFixed(1)}px`;
+  halo.style.left = `${(lx - haloSize / 2 - originLeft).toFixed(1)}px`;
+  halo.style.top = `${(ly - haloSize / 2 - originTop).toFixed(1)}px`;
+  if (customRgb) {
+    const coreR = Math.min(255, Math.round(customRgb.r * 0.45 + 140));
+    const coreG = Math.min(255, Math.round(customRgb.g * 0.45 + 140));
+    const coreB = Math.min(255, Math.round(customRgb.b * 0.45 + 140));
+    halo.style.background = `radial-gradient(circle, rgba(${coreR}, ${coreG}, ${coreB}, 0.85) 0%, rgba(${customRgb.r}, ${customRgb.g}, ${customRgb.b}, 0.44) 36%, rgba(${customRgb.r}, ${customRgb.g}, ${customRgb.b}, 0.12) 64%, rgba(${customRgb.r}, ${customRgb.g}, ${customRgb.b}, 0) 78%)`;
+  } else {
+    halo.style.background = 'radial-gradient(circle, rgba(255, 224, 152, 0.85) 0%, rgba(255, 148, 44, 0.44) 36%, rgba(235, 85, 18, 0.12) 64%, rgba(220, 60, 10, 0) 78%)';
+  }
+  targetLayer.appendChild(halo);
+
+  acquireShadowTarget(element);
+  shieldComponentDuringBurst(element, durationMs);
+  const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const phase = Math.random() * Math.PI * 2;
+
+  function tick(now) {
+    const t = Math.min(1, Math.max(0, (now - startAt) / durationMs));
+    const envelope = t < 0.16
+      ? (t / 0.16)
+      : Math.max(0, 1 - (t - 0.16) / 0.84) ** 1.3;
+    const flicker = 0.88 + 0.08 * Math.sin(now * 0.021 + phase) + 0.04 * Math.cos(now * 0.037 + phase * 1.4);
+    const level = Math.min(1.0, Math.max(0, envelope * flicker * intensity));
+
+    halo.style.opacity = `${Math.min(0.48 * intensity, level * 0.48).toFixed(3)}`;
+    halo.style.transform = `scale(${(0.82 + 0.24 * level).toFixed(3)})`;
+
+    if (!skipElementBoxShadow) {
+      const elRec = shadowRestoreMap.get(element);
+      const selfGlow = `0 0 ${(10 + 10 * level).toFixed(1)}px rgba(${lightRgb.r}, ${lightRgb.g}, ${lightRgb.b}, ${(0.44 * level).toFixed(3)})`;
+      element.style.boxShadow = elRec && elRec.origBoxShadow ? `${elRec.origBoxShadow}, ${selfGlow}` : selfGlow;
+    }
+
+    for (let i = 0; i < neighbors.length; i += 1) {
+      const nb = neighbors[i];
+      const power = level * nb.att;
+      const sLen = (2 + 6 * level) * (0.65 + 0.35 * (1 - nb.att));
+      const sx = (nb.nx * sLen).toFixed(1);
+      const sy = (nb.ny * sLen).toFixed(1);
+      const blur = (4 + (1 - nb.att) * 6).toFixed(1);
+      const shadowAlpha = Math.min(0.36, 0.36 * power).toFixed(3);
+      const rimX = (-nb.nx * 1.2).toFixed(1);
+      const rimY = (-nb.ny * 1.2).toFixed(1);
+      const rimAlpha = Math.min(0.22, 0.22 * power).toFixed(3);
+
+      if (nb.useDropShadow) {
+        const drop = `drop-shadow(${sx}px ${sy}px ${blur}px rgba(0, 0, 0, ${shadowAlpha})) drop-shadow(${rimX}px ${rimY}px 1.5px rgba(${lightRgb.r}, ${lightRgb.g}, ${lightRgb.b}, ${rimAlpha}))`;
+        if (nb.rec) {
+          nb.rec.shadowFilter = drop;
+          applyComposedFilter(nb.el);
+        } else {
+          nb.el.style.filter = drop;
+        }
+      } else {
+        const cast = `${sx}px ${sy}px ${blur}px rgba(0, 0, 0, ${shadowAlpha}), ${rimX}px ${rimY}px 3px rgba(${lightRgb.r}, ${lightRgb.g}, ${lightRgb.b}, ${rimAlpha})`;
+        nb.el.style.boxShadow = nb.rec && nb.rec.origBoxShadow ? `${nb.rec.origBoxShadow}, ${cast}` : cast;
+      }
+    }
+
+    if (t < 1) {
+      requestAnimationFrame(tick);
+    } else {
+      for (let i = 0; i < neighbors.length; i += 1) {
+        releaseShadowTarget(neighbors[i].el);
+      }
+      releaseShadowTarget(element);
+      halo.remove();
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+
+function createHeatBandFilter(defsEl, elRect, localX, boxW, bandHeight) {
+  const svgNs = 'http://www.w3.org/2000/svg';
+  heatFilterSeq += 1;
+  const id = `fvf-heat-band-${heatFilterSeq}`;
+  const fx = '-32';
+  const fy = '-32';
+  const fw = (elRect.width + 64).toFixed(1);
+  const fh = (elRect.height + 64).toFixed(1);
+
+  const setRegion = (node) => {
+    node.setAttribute('x', fx);
+    node.setAttribute('y', fy);
+    node.setAttribute('width', fw);
+    node.setAttribute('height', fh);
+  };
+
+  const filter = document.createElementNS(svgNs, 'filter');
+  filter.setAttribute('id', id);
+  filter.setAttribute('filterUnits', 'userSpaceOnUse');
+  filter.setAttribute('primitiveUnits', 'userSpaceOnUse');
+  setRegion(filter);
+  filter.setAttribute('color-interpolation-filters', 'sRGB');
+
+  const turb = document.createElementNS(svgNs, 'feTurbulence');
+  setRegion(turb);
+  turb.setAttribute('type', 'fractalNoise');
+  turb.setAttribute('baseFrequency', '0.03 0.055');
+  turb.setAttribute('numOctaves', '2');
+  turb.setAttribute('seed', String(1 + (heatFilterSeq % 31)));
+  turb.setAttribute('stitchTiles', 'stitch');
+  turb.setAttribute('result', 'noise');
+
+  const offset = document.createElementNS(svgNs, 'feOffset');
+  setRegion(offset);
+  offset.setAttribute('in', 'noise');
+  offset.setAttribute('dx', '0');
+  offset.setAttribute('dy', '0');
+  offset.setAttribute('result', 'shiftedNoise');
+
+  const neutral = document.createElementNS(svgNs, 'feFlood');
+  setRegion(neutral);
+  neutral.setAttribute('flood-color', 'rgb(128,128,128)');
+  neutral.setAttribute('flood-opacity', '1');
+  neutral.setAttribute('result', 'neutral');
+
+  const maskFlood = document.createElementNS(svgNs, 'feFlood');
+  maskFlood.setAttribute('x', localX.toFixed(1));
+  maskFlood.setAttribute('y', '0');
+  maskFlood.setAttribute('width', boxW.toFixed(1));
+  maskFlood.setAttribute('height', bandHeight.toFixed(1));
+  maskFlood.setAttribute('flood-color', '#ffffff');
+  maskFlood.setAttribute('flood-opacity', '1');
+  maskFlood.setAttribute('result', 'rawMask');
+
+  const softMask = document.createElementNS(svgNs, 'feGaussianBlur');
+  setRegion(softMask);
+  softMask.setAttribute('in', 'rawMask');
+  softMask.setAttribute('stdDeviation', '9 10');
+  softMask.setAttribute('result', 'softMask');
+
+  const maskedNoise = document.createElementNS(svgNs, 'feComposite');
+  setRegion(maskedNoise);
+  maskedNoise.setAttribute('operator', 'in');
+  maskedNoise.setAttribute('in', 'shiftedNoise');
+  maskedNoise.setAttribute('in2', 'softMask');
+  maskedNoise.setAttribute('result', 'maskedNoise');
+
+  const finalMap = document.createElementNS(svgNs, 'feComposite');
+  setRegion(finalMap);
+  finalMap.setAttribute('operator', 'over');
+  finalMap.setAttribute('in', 'maskedNoise');
+  finalMap.setAttribute('in2', 'neutral');
+  finalMap.setAttribute('result', 'finalMap');
+
+  const disp = document.createElementNS(svgNs, 'feDisplacementMap');
+  setRegion(disp);
+  disp.setAttribute('in', 'SourceGraphic');
+  disp.setAttribute('in2', 'finalMap');
+  disp.setAttribute('scale', '0');
+  disp.setAttribute('xChannelSelector', 'R');
+  disp.setAttribute('yChannelSelector', 'G');
+
+  filter.appendChild(turb);
+  filter.appendChild(offset);
+  filter.appendChild(neutral);
+  filter.appendChild(maskFlood);
+  filter.appendChild(softMask);
+  filter.appendChild(maskedNoise);
+  filter.appendChild(finalMap);
+  filter.appendChild(disp);
+  defsEl.appendChild(filter);
+  return { id, filter, turb, offset, disp, maskFlood };
+}
+
+const SHIMMER_TARGET_SELECTOR = [
+  '.run-state',
+  '.app-title',
+  '.logo-wrap',
+  '.panel-heading',
+  '.advanced-section-title',
+  '.master-toggle-wrap',
+  '.power-col-title',
+  '.toggle-row',
+  '.collapsible-summary',
+  '.field-label',
+  '.field-hint',
+  '.btn',
+  '.nav-pill-btn',
+  '.other-projects-btn',
+  '.category-tile',
+  '.mode-trio',
+  '.style-row-header',
+  '.sliders-container > label',
+  '.color-sliders-wrapper > span',
+  '.preview-caption',
+  '.preview-stage',
+  '.hf-token-instructions',
+  '.btn-pick-classifier',
+  '.modality-pick-card',
+  '.update-banner-btn'
+].join(', ');
+
+function runWarmHeatShimmer(element, opts = {}) {
+  const defsEl = typeof document !== 'undefined' ? document.getElementById('fvf-heat-defs') : null;
+  if (!defsEl || typeof document.createElementNS !== 'function' || !element) {
+    return;
+  }
+  const rect = opts.rectOverride || (typeof element.getBoundingClientRect === 'function' ? element.getBoundingClientRect() : null);
+  if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+    return;
+  }
+
+  const durationMs = opts.durationMs || 980;
+  const maxScale = opts.maxScale ?? 30.0;
+  const riseDist = opts.riseDist ?? 78;
+  const bandHeight = opts.bandHeight ?? 28;
+  const boxW = opts.boxW ?? (rect.width + 24);
+  const boxX = rect.left + rect.width / 2 - boxW / 2;
+
+  const root = (typeof document !== 'undefined' && document.querySelector)
+    ? (document.querySelector('.popup-root') || document.body)
+    : null;
+  const candidates = root && typeof root.querySelectorAll === 'function'
+    ? Array.from(root.querySelectorAll(SHIMMER_TARGET_SELECTOR))
+    : [];
+
+  const minX = boxX;
+  const maxX = boxX + boxW;
+  const minY = rect.top - riseDist - bandHeight * 0.5;
+  const maxY = rect.top + 6;
+
+  const bands = [];
+  for (const el of candidates) {
+    if (!el || el === element) continue;
+    if (typeof el.contains === 'function' && (el.contains(element) || element.contains(el))) continue;
+    if (typeof el.getBoundingClientRect !== 'function') continue;
+    const r = el.getBoundingClientRect();
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) continue;
+    if (r.right < minX || r.left > maxX) continue;
+    const cy = r.top + r.height / 2;
+    if (r.bottom < minY || r.top > maxY) continue;
+
+    const rec = acquireShadowTarget(el);
+    const localX = boxX - r.left;
+    const svgNodes = createHeatBandFilter(defsEl, r, localX, boxW, bandHeight);
+    rec.shimmerFilter = `url(#${svgNodes.id})`;
+    applyComposedFilter(el);
+    bands.push({ el, r, cy, rec, ...svgNodes });
+  }
+
+  if (bands.length === 0) return;
+
+  const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const spread = Math.max(36, bandHeight * 1.45);
+
+  function tick(now) {
+    const t = Math.min(1, Math.max(0, (now - startAt) / durationMs));
+    const fadeEnv = t < 0.14
+      ? (t / 0.14)
+      : Math.max(0, 1 - (t - 0.14) / 0.86) ** 1.15;
+    const waveY = rect.top - riseDist * t;
+    const dyScroll = (-(((now - startAt) * 0.065) % 44)).toFixed(2);
+    const fx = (0.03 + 0.004 * Math.sin(now * 0.009)).toFixed(4);
+    const fy = (0.055 + 0.006 * Math.cos(now * 0.012)).toFixed(4);
+
+    for (let i = 0; i < bands.length; i += 1) {
+      const b = bands[i];
+      const dist = (b.cy - waveY) / spread;
+      const bandEnv = Math.exp(-(dist * dist));
+      const scaleVal = maxScale * bandEnv * fadeEnv;
+      const maskTop = (waveY - bandHeight / 2) - b.r.top;
+      b.maskFlood.setAttribute('y', maskTop.toFixed(1));
+      b.disp.setAttribute('scale', scaleVal.toFixed(2));
+      b.offset.setAttribute('dy', dyScroll);
+      b.turb.setAttribute('baseFrequency', `${fx} ${fy}`);
+    }
+
+    if (t < 1) {
+      requestAnimationFrame(tick);
+    } else {
+      for (let i = 0; i < bands.length; i += 1) {
+        const b = bands[i];
+        b.rec.shimmerFilter = '';
+        applyComposedFilter(b.el);
+        releaseShadowTarget(b.el);
+        b.filter.remove();
+      }
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+
+function runWoodEmbers(element, targetLayer, opts = {}) {
+  const durationMs = opts.durationMs || 950;
+  const count = opts.count || 12;
+  const strength = Math.max(0.5, opts.strength ?? 1.0);
+  const sizeScale = 0.52 + 0.48 * strength;
+  const lifeScale = 0.65 + 0.35 * strength;
+  const momentumScale = 0.45 + 0.55 * strength;
+  const allowSoftPop = opts.allowSoftPop ?? true;
+  const allowBallistic = opts.allowBallistic ?? (strength >= 1.2);
+  const subtleRimGlow = Boolean(opts.subtleRimGlow);
+  const noStreaks = Boolean(opts.noStreaks);
+  const colors = opts.colors;
+  const useCustomColors = Array.isArray(colors) && colors !== PARTICLE_COLORS && colors.length > 0;
+
+  const bundle = createLocalEffectCanvas(element, targetLayer, {
+    padX: opts.padX ?? (strength >= 1.5 ? 110 : (allowBallistic ? 72 : 46)),
+    padTop: opts.padTop ?? (strength >= 1.5 ? 145 : (allowBallistic ? 105 : 84)),
+    padBottom: opts.padBottom ?? (strength >= 1.5 ? 70 : (allowBallistic ? 38 : 18))
+  });
+  if (!bundle) return;
+
+  const { canvas, ctx, width, height, elRect, radius } = bundle;
+  const allPerim = sampleRoundedRectPerimeter(elRect, radius, 40);
+  const upperPool = allPerim.filter((pt) => pt.ny < 0.35);
+  const pickPool = upperPool.length > 0 ? upperPool : allPerim;
+  const embers = [];
+
+  function pushEmber(kind, sx, sy, vx, vy, maxLife) {
+    let rgb = null;
+    if (useCustomColors) {
+      const picked = colors[Math.floor(Math.random() * colors.length)];
+      rgb = parseCssColorToRgb(picked);
+    }
+    const isBallistic = kind === 'ballistic';
+    embers.push({
+      kind,
+      x: sx,
+      y: sy,
+      vx: vx * momentumScale,
+      vy: vy * momentumScale,
+      life: 0,
+      maxLife: maxLife * lifeScale,
+      rgb,
+      size: (isBallistic ? (1.4 + Math.random() * 0.7) : (kind === 'pop' ? (1.6 + Math.random() * 0.7) : (1.1 + Math.random() * 1.2))) * sizeScale,
+      splitAt: kind === 'pop' ? (0.4 + Math.random() * 0.2) : 9,
+      splitDone: false,
+      seed: Math.random() * Math.PI * 2,
+      freq: 0.008 + Math.random() * 0.008,
+      drag: isBallistic ? 0.984 : 0.962,
+      buoyancy: isBallistic ? (0.095 + Math.random() * 0.055) : (kind === 'pop' ? -0.045 : -(0.055 + Math.random() * 0.04))
+    });
+  }
+
+  const ballisticCount = allowBallistic
+    ? (strength >= 1.5 ? Math.max(5, Math.round(count * 0.16)) : Math.max(1, Math.round(count * 0.1)))
+    : 0;
+  const popCount = allowSoftPop ? Math.min(3, Math.max(1, Math.round(count * 0.18))) : 0;
+  const cinderCount = Math.max(1, count - popCount - ballisticCount);
+
+  for (let i = 0; i < cinderCount; i += 1) {
+    const useUpper = Math.random() < 0.8 && pickPool.length > 0;
+    const srcPool = useUpper ? pickPool : allPerim;
+    const pt = srcPool[Math.floor(Math.random() * srcPool.length)];
+    const push = 0.35 + Math.random() * 0.75;
+    pushEmber(
+      'cinder',
+      pt.x + (Math.random() - 0.5) * 3,
+      pt.y + (Math.random() - 0.5) * 2,
+      pt.nx * push + (Math.random() - 0.5) * 0.65,
+      pt.ny * push * 0.45 - (0.35 + Math.random() * 0.65),
+      0.62 + Math.random() * 0.34
+    );
+  }
+
+  for (let i = 0; i < popCount; i += 1) {
+    const pt = pickPool[Math.floor(Math.random() * pickPool.length)];
+    const speed = 1.2 + Math.random() * 1.0;
+    pushEmber(
+      'pop',
+      pt.x,
+      pt.y,
+      pt.nx * speed + (Math.random() - 0.5) * 0.9,
+      pt.ny * speed * 0.55 - (0.75 + Math.random() * 0.9),
+      0.56 + Math.random() * 0.28
+    );
+  }
+
+  for (let i = 0; i < ballisticCount; i += 1) {
+    const pt = allPerim[Math.floor(Math.random() * allPerim.length)];
+    const speed = 2.4 + Math.random() * 2.6;
+    pushEmber(
+      'ballistic',
+      pt.x,
+      pt.y,
+      pt.nx * speed + (Math.random() - 0.5) * 2.0,
+      pt.ny * speed * 0.65 - (1.8 + Math.random() * 2.2),
+      0.55 + Math.random() * 0.3
+    );
+  }
+
+  if (subtleRimGlow) {
+    acquireShadowTarget(element);
+  }
+  shieldComponentDuringBurst(element, durationMs);
+  let lastAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const startAt = lastAt;
+
+  function woodColorRgba(em, p, alpha) {
+    const a = alpha.toFixed(3);
+    if (em && em.rgb) {
+      const { r, g, b } = em.rgb;
+      if (p < 0.25) {
+        return `rgba(${Math.min(255, Math.round(r * 0.65 + 90))}, ${Math.min(255, Math.round(g * 0.65 + 90))}, ${Math.min(255, Math.round(b * 0.65 + 90))}, ${a})`;
+      }
+      if (p < 0.68) {
+        return `rgba(${r}, ${g}, ${b}, ${a})`;
+      }
+      return `rgba(${Math.round(r * 0.7)}, ${Math.round(g * 0.7)}, ${Math.round(b * 0.7)}, ${a})`;
+    }
+    if (p < 0.3) {
+      return `rgba(255, 201, 107, ${a})`;
+    }
+    if (p < 0.68) {
+      return `rgba(255, 139, 43, ${a})`;
+    }
+    return `rgba(200, 60, 16, ${a})`;
+  }
+
+  function tick(now) {
+    const dtSec = Math.min(0.05, Math.max(0.008, (now - lastAt) / 1000));
+    const dtNorm = dtSec * 60;
+    lastAt = now;
+    const elapsed = now - startAt;
+    const globalT = Math.min(1, Math.max(0, elapsed / durationMs));
+
+    ctx.clearRect(0, 0, width, height);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    if (subtleRimGlow) {
+      const glowEnv = globalT < 0.18
+        ? (globalT / 0.18)
+        : Math.max(0, 1 - (globalT - 0.18) / 0.82) ** 1.35;
+      const rec = shadowRestoreMap.get(element);
+      const glow = `0 0 9px rgba(255, 132, 36, ${(0.34 * glowEnv).toFixed(3)})`;
+      element.style.boxShadow = rec && rec.origBoxShadow ? `${rec.origBoxShadow}, ${glow}` : glow;
+    }
+
+    let alive = 0;
+    for (let i = 0; i < embers.length; i += 1) {
+      const em = embers[i];
+      const p = em.life / em.maxLife;
+      if (p >= 1) continue;
+      alive += 1;
+
+      em.life += dtSec;
+
+      const isBallistic = em.kind === 'ballistic';
+      const drag = em.drag || 0.962;
+      const curl = isBallistic ? 0 : (Math.sin(now * em.freq + em.seed) * 0.042 + Math.cos(now * em.freq * 0.57 + em.seed * 1.3) * 0.028) * dtNorm;
+      em.vx = (em.vx + curl) * Math.pow(drag, dtNorm);
+      em.vy = em.vy * Math.pow(drag, dtNorm) + em.buoyancy * dtNorm;
+      em.x += em.vx * dtNorm;
+      em.y += em.vy * dtNorm;
+
+      // Soft wood pop spark can release 1 gentle tiny warm daughter speck
+      if (em.kind === 'pop' && !em.splitDone && p >= em.splitAt) {
+        em.splitDone = true;
+        pushEmber(
+          'cinder',
+          em.x,
+          em.y,
+          em.vx * 0.55 + (Math.random() < 0.5 ? -0.55 : 0.55),
+          em.vy * 0.7 - 0.35,
+          0.32 + Math.random() * 0.18
+        );
+      }
+
+      const fade = p < 0.15 ? (p / 0.15) : Math.max(0, 1 - (p - 0.15) / 0.85);
+      if (isBallistic) {
+        const tailX = em.x - em.vx * 3.0;
+        const tailY = em.y - em.vy * 3.0;
+        const grad = ctx.createLinearGradient(tailX, tailY, em.x, em.y);
+        const alpha = Math.max(0, 1 - p);
+        grad.addColorStop(0, woodColorRgba(em, 0.95, 0));
+        grad.addColorStop(0.55, woodColorRgba(em, Math.min(1, p + 0.15), alpha * 0.85));
+        grad.addColorStop(1, em.rgb ? woodColorRgba(em, 0.1, alpha) : `rgba(255, 250, 228, ${alpha.toFixed(3)})`);
+        ctx.beginPath();
+        ctx.moveTo(tailX, tailY);
+        ctx.lineTo(em.x, em.y);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = Math.max(1.1, em.size * 0.72);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        continue;
+      }
+
+      const breathe = 0.55 + 0.45 * Math.sin(now * 0.014 + em.seed);
+      const alpha = Math.min(0.92, fade * breathe);
+
+      // Subtle motion wisp for slightly faster embers (skipped when noStreaks is true)
+      const spd = Math.hypot(em.vx, em.vy);
+      if (!noStreaks && spd > 0.45) {
+        const wispX = em.x - em.vx * 1.45;
+        const wispY = em.y - em.vy * 1.45;
+        const grad = ctx.createLinearGradient(wispX, wispY, em.x, em.y);
+        grad.addColorStop(0, 'rgba(200, 60, 16, 0)');
+        grad.addColorStop(1, woodColorRgba(em, p, alpha * 0.55));
+        ctx.beginPath();
+        ctx.moveTo(wispX, wispY);
+        ctx.lineTo(em.x, em.y);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = Math.max(0.8, em.size * 0.65);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+
+      // Soft warm outer ember halo + brighter warm core speck
+      ctx.fillStyle = woodColorRgba(em, p, alpha * 0.38);
+      ctx.fillRect(em.x - em.size, em.y - em.size, em.size * 2, em.size * 2);
+
+      ctx.fillStyle = woodColorRgba(em, Math.max(0, p - 0.12), Math.min(0.95, alpha * 0.92));
+      ctx.fillRect(em.x - em.size * 0.48, em.y - em.size * 0.48, em.size * 0.96, em.size * 0.96);
+    }
+
+    ctx.restore();
+
+    if (alive > 0 && elapsed < durationMs + 160) {
+      requestAnimationFrame(tick);
+    } else {
+      if (subtleRimGlow) {
+        releaseShadowTarget(element);
+      }
+      canvas.remove();
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+
+function triggerSliderHeatAndLight(input, clientX, clientY, options = {}) {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (now - lastSliderShimmerAt < 200) return;
+  lastSliderShimmerAt = now;
+
+  const intensity = Math.max(0, Math.min(1, options.intensity ?? 0.5));
+  const rectOverride = {
+    left: clientX - 22,
+    top: clientY - 10,
+    width: 44,
+    height: 20,
+    right: clientX + 22,
+    bottom: clientY + 10
+  };
+  const targetLayer = particleBackLayerEl || particleLayerEl;
+  if (targetLayer) {
+    runCandleShadowLight(input, targetLayer, {
+      rectOverride,
+      intensity: 0.22 + 0.68 * intensity,
+      maxRadius: Math.round(115 + 85 * intensity),
+      durationMs: 650,
+      colors: options.colors,
+      baseRgb: options.baseRgb,
+      skipElementBoxShadow: true
+    });
+  }
+  runWarmHeatShimmer(input, {
+    rectOverride,
+    maxScale: 10.0 + 28.0 * intensity,
+    durationMs: 700,
+    riseDist: Math.round(42 + 44 * intensity),
+    bandHeight: 24,
+    boxW: 72
+  });
+}
+
+function spawnColorParticles(clientX, clientY, rgb, sliderValue = 0, sliderInput = null) {
   const intensity = sliderIntensity(sliderValue, 0, 255);
   const now = performance.now();
   if (now - lastColorParticleAt < 32) return;
   lastColorParticleAt = now;
 
   spawnParticles(clientX, clientY, {
-    count: 2,
+    count: Math.max(1, Math.round(1 + intensity * 4)),
     intensity,
     baseRgb: rgb,
     colorPicker: true,
     variance: 48
   });
+  if (sliderInput) {
+    triggerSliderHeatAndLight(sliderInput, clientX, clientY, { baseRgb: rgb, intensity });
+  }
 }
 
 function pointerCoords(event) {
@@ -511,7 +1564,11 @@ function initCollapsibleAnimations() {
       }
       if (!prefersReducedMotion) {
         requestAnimationFrame(() => {
-          spawnParticlesBehindComponent(details);
+          if (details.open) {
+            spawnParticlesBehindComponent(details);
+          } else {
+            spawnSmokeBehindComponent(details);
+          }
         });
       }
     });
@@ -532,9 +1589,11 @@ function initInteractionParticles() {
       if (event.target instanceof HTMLInputElement && event.target.type === 'range') return;
       if (event.target instanceof HTMLSelectElement) return;
       if (event.target.closest && event.target.closest('.collapsible-summary')) return;
+      if (event.target.closest && event.target.closest('.switch, .appearance-toggle-card')) return;
+      if (event.target.closest && event.target.closest('.toggle-row')?.querySelector('input[type="checkbox"]')) return;
 
       const target = event.target.closest(
-        'button, .nav-pill-btn, .switch, .category-tile, .mode-btn, .other-projects-btn, .btn, .appearance-toggle-card, .modality-pick-card, .btn-pick-classifier, .update-banner-btn'
+        'button, .nav-pill-btn, .category-tile, .mode-btn, .other-projects-btn, .btn, .modality-pick-card, .btn-pick-classifier, .update-banner-btn'
       );
       if (!target) return;
 
@@ -555,11 +1614,14 @@ function initInteractionParticles() {
       if (input.classList.contains('color-channel-slider')) return;
 
       const thumb = getRangeThumbPosition(input);
+      const colors = getParticleColorsForElement(input);
+      const intensity = rangeInputIntensity(input);
       spawnParticles(thumb.x, thumb.y, {
-        count: 4,
-        intensity: rangeInputIntensity(input),
-        colors: getParticleColorsForElement(input)
+        count: Math.max(1, Math.round(1 + intensity * 6)),
+        intensity,
+        colors
       });
+      triggerSliderHeatAndLight(input, thumb.x, thumb.y, { colors, intensity });
     },
     true
   );
@@ -567,13 +1629,25 @@ function initInteractionParticles() {
   root.addEventListener('change', (event) => {
     const el = event.target;
     if (el instanceof HTMLSelectElement) {
-      spawnParticlesBehindComponent(el, { colors: getParticleColorsForElement(el) });
+      if (el.id === 'batteryThreshold' && (parseInt(el.value || '0', 10) || 0) === 0) {
+        spawnSmokeBehindComponent(el, { colors: getParticleColorsForElement(el) });
+      } else {
+        spawnParticlesBehindComponent(el, { colors: getParticleColorsForElement(el) });
+      }
       return;
     }
     if (el instanceof HTMLInputElement && el.type === 'checkbox') {
-      if ((performance.now() - lastBehindClickAt) < 160) return;
       const hostEl = el.closest('.switch, .appearance-toggle-card') || el;
-      spawnParticlesBehindComponent(hostEl, { colors: getParticleColorsForElement(hostEl) });
+      const colors = getParticleColorsForElement(hostEl);
+      const isMaster = el.id === 'enabled' || Boolean(hostEl.classList && hostEl.classList.contains('master-capsule-switch'));
+      if (el.checked) {
+        spawnParticlesBehindComponent(hostEl, {
+          colors,
+          ...(isMaster ? { count: 44, intensity: 1.2, isMaster: true } : {})
+        });
+      } else {
+        spawnSmokeBehindComponent(hostEl, { colors, isMaster });
+      }
     }
   });
 }
@@ -964,7 +2038,7 @@ function createColorSliders(labelText, initialColor, onChange) {
   const emitColorParticles = (_event, sliderInput) => {
     const thumb = getRangeThumbPosition(sliderInput);
     const sliderValue = parseInt(sliderInput.value, 10) || 0;
-    spawnColorParticles(thumb.x, thumb.y, readCurrentRgb(), sliderValue);
+    spawnColorParticles(thumb.x, thumb.y, readCurrentRgb(), sliderValue, sliderInput);
   };
 
   const makeSlider = (name, value) => {

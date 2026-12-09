@@ -31,17 +31,29 @@ const IPC_CACHE_TTL_MS = 60000;
 const IPC_CACHE_REVALIDATE_MS = 15000;
 let cachedListModels = { data: null, timestamp: 0, inflight: null };
 let cachedImageLibraries = { data: null, timestamp: 0, inflight: null };
+let cachedBellowsStatus = { data: null, timestamp: 0, inflight: null };
+let cachedBellowsPreflight = { data: null, timestamp: 0, inflight: null };
+let cachedOfficialCatalog = { data: null, timestamp: 0, inflight: null };
 let lastNativePongAt = 0;
 let lastKnownHostVersion = '';
 
 function invalidateModelCaches() {
   cachedListModels.data = null;
   cachedListModels.timestamp = 0;
+  cachedOfficialCatalog.data = null;
+  cachedOfficialCatalog.timestamp = 0;
 }
 
 function invalidateImageLibraryCaches() {
   cachedImageLibraries.data = null;
   cachedImageLibraries.timestamp = 0;
+}
+
+function invalidateBellowsStatusCache() {
+  cachedBellowsStatus.data = null;
+  cachedBellowsStatus.timestamp = 0;
+  cachedBellowsPreflight.data = null;
+  cachedBellowsPreflight.timestamp = 0;
 }
 
 function markSupersededItems(scopeKey, itemIds) {
@@ -528,6 +540,7 @@ function handleNativePortMessage(response) {
     return;
   }
   if (resType === 'bellowsProgress') {
+    invalidateBellowsStatusCache();
     try {
       ext.runtime.sendMessage({ type: 'BELLOWS_PROGRESS', payload: response }).catch(() => {});
       if (ext.tabs && ext.tabs.query) {
@@ -593,6 +606,7 @@ function ensureNativePort() {
     lastKnownHostVersion = '';
     invalidateModelCaches();
     invalidateImageLibraryCaches();
+    invalidateBellowsStatusCache();
     incomingResponsePackets.clear();
     try {
       if (ext.storage && ext.storage.local) {
@@ -630,6 +644,7 @@ async function restartNativeHost() {
   lastKnownHostVersion = '';
   invalidateModelCaches();
   invalidateImageLibraryCaches();
+  invalidateBellowsStatusCache();
   if (nativePort) {
     try {
       nativePort.disconnect();
@@ -1962,21 +1977,51 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'GET_OFFICIAL_CATALOG') {
-    sendToNative({ type: 'getOfficialCatalog', version: 2, force: Boolean(message.force) }, { timeoutMs: 8000 })
-      .then((res) => {
-        const timings = (res && res.classifierTimings && typeof res.classifierTimings === 'object') ? res.classifierTimings : {};
-        if (ext.storage && ext.storage.local && Object.keys(timings).length) {
-          ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
-        }
-        sendResponse({
-          ok: true,
-          nativeConnected: true,
-          catalog: res.catalog,
-          installedModels: res.installedModels || [],
-          classifiers: res.classifiers || [],
-          classifierTimings: timings
+    const force = Boolean(message.force);
+    const fetchCatalogLive = () => {
+      if (!force && cachedOfficialCatalog.inflight) {
+        return cachedOfficialCatalog.inflight;
+      }
+      const req = sendToNative({ type: 'getOfficialCatalog', version: 2, force }, { timeoutMs: 8000 })
+        .then((res) => {
+          const timings = (res && res.classifierTimings && typeof res.classifierTimings === 'object') ? res.classifierTimings : {};
+          if (ext.storage && ext.storage.local && Object.keys(timings).length) {
+            ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
+          }
+          const payload = {
+            ok: true,
+            nativeConnected: true,
+            catalog: res.catalog,
+            installedModels: res.installedModels || [],
+            classifiers: res.classifiers || [],
+            classifierTimings: timings
+          };
+          cachedOfficialCatalog.data = payload;
+          cachedOfficialCatalog.timestamp = Date.now();
+          return payload;
+        })
+        .finally(() => {
+          if (cachedOfficialCatalog.inflight === req) {
+            cachedOfficialCatalog.inflight = null;
+          }
         });
-      })
+      if (!force) {
+        cachedOfficialCatalog.inflight = req;
+      }
+      return req;
+    };
+
+    const age = Date.now() - cachedOfficialCatalog.timestamp;
+    if (!force && cachedOfficialCatalog.data && age < IPC_CACHE_TTL_MS) {
+      if (age > IPC_CACHE_REVALIDATE_MS) {
+        fetchCatalogLive().catch(() => {});
+      }
+      sendResponse(cachedOfficialCatalog.data);
+      return false;
+    }
+
+    fetchCatalogLive()
+      .then((payload) => sendResponse(payload))
       .catch(async (err) => {
         const fallbackCatalog = await fetchFallbackCatalog();
         sendResponse({
@@ -2299,6 +2344,14 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'GET_POWER_STATUS') {
+    const powerAge = Date.now() - (cachedPowerStatus.timestamp || 0);
+    if (!message.force && cachedPowerStatus.timestamp > 0 && powerAge < 5000) {
+      sendResponse(cachedPowerStatus);
+      if (powerAge >= 3000) {
+        getSystemPowerStatus().catch(() => {});
+      }
+      return false;
+    }
     getSystemPowerStatus()
       .then((status) => sendResponse(status))
       .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : String(err) }));
@@ -2426,7 +2479,40 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
   if (message && message.type === 'BELLOWS_PREFLIGHT') {
-    sendToNative({ type: 'bellowsPreflight', version: 2 }, { timeoutMs: 12000 })
+    const force = Boolean(message.force);
+    const fetchPreflightLive = () => {
+      if (!force && cachedBellowsPreflight.inflight) {
+        return cachedBellowsPreflight.inflight;
+      }
+      const req = sendToNative({ type: 'bellowsPreflight', version: 2 }, { timeoutMs: 12000 })
+        .then((res) => {
+          if (res && res.ok) {
+            cachedBellowsPreflight.data = res;
+            cachedBellowsPreflight.timestamp = Date.now();
+          }
+          return res;
+        })
+        .finally(() => {
+          if (cachedBellowsPreflight.inflight === req) {
+            cachedBellowsPreflight.inflight = null;
+          }
+        });
+      if (!force) {
+        cachedBellowsPreflight.inflight = req;
+      }
+      return req;
+    };
+
+    const age = Date.now() - cachedBellowsPreflight.timestamp;
+    if (!force && cachedBellowsPreflight.data && age < 15000) {
+      if (age > 5000) {
+        fetchPreflightLive().catch(() => {});
+      }
+      sendResponse(cachedBellowsPreflight.data);
+      return false;
+    }
+
+    fetchPreflightLive()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
@@ -2540,31 +2626,81 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message && message.type === 'BELLOWS_START_TRAINING') {
+    invalidateBellowsStatusCache();
     sendToNative({ ...message, type: 'bellowsStartTraining', version: 2 }, { timeoutMs: 20000 })
-      .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
-    return true;
-  }
-  if (message && message.type === 'BELLOWS_GET_STATUS') {
-    sendToNative({ type: 'bellowsGetStatus', version: 2, jobId: message.jobId }, { timeoutMs: 8000 })
       .then((res) => {
-        if (res && res.status && res.status.state === 'finished') {
-          invalidateModelCaches();
-        }
+        invalidateBellowsStatusCache();
         sendResponse(res);
       })
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
-  if (message && message.type === 'BELLOWS_STOP_TRAINING') {
-    sendToNative({ type: 'bellowsStopTraining', version: 2, jobId: message.jobId }, { timeoutMs: 8000 })
+  if (message && message.type === 'BELLOWS_GET_STATUS') {
+    const fetchBellowsLive = () => {
+      if (!message.jobId && cachedBellowsStatus.inflight) {
+        return cachedBellowsStatus.inflight;
+      }
+      const req = sendToNative({ type: 'bellowsGetStatus', version: 2, jobId: message.jobId }, { timeoutMs: 8000 })
+        .then((res) => {
+          if (res && res.status && res.status.state === 'finished') {
+            invalidateModelCaches();
+          }
+          if (!message.jobId && res && res.ok !== false) {
+            cachedBellowsStatus.data = res;
+            cachedBellowsStatus.timestamp = Date.now();
+          }
+          return res;
+        })
+        .finally(() => {
+          if (cachedBellowsStatus.inflight === req) {
+            cachedBellowsStatus.inflight = null;
+          }
+        });
+      if (!message.jobId) {
+        cachedBellowsStatus.inflight = req;
+      }
+      return req;
+    };
+
+    const age = Date.now() - cachedBellowsStatus.timestamp;
+    const cachedData = cachedBellowsStatus.data;
+    const st = cachedData && cachedData.status;
+    const isActivelyTraining = Boolean(
+      cachedData && (
+        cachedData.active ||
+        (st && (st.state === 'running' || st.state === 'exporting' || st.state === 'initializing' || st.state === 'downloading_backbone'))
+      )
+    );
+    if (!message.force && !message.jobId && cachedData && !isActivelyTraining && age < 15000) {
+      if (age > 5000) {
+        fetchBellowsLive().catch(() => {});
+      }
+      sendResponse(cachedData);
+      return false;
+    }
+
+    fetchBellowsLive()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
+  if (message && message.type === 'BELLOWS_STOP_TRAINING') {
+    invalidateBellowsStatusCache();
+    sendToNative({ type: 'bellowsStopTraining', version: 2, jobId: message.jobId }, { timeoutMs: 8000 })
+      .then((res) => {
+        invalidateBellowsStatusCache();
+        sendResponse(res);
+      })
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
   if (message && message.type === 'BELLOWS_CLEANUP_STORAGE') {
+    invalidateBellowsStatusCache();
     sendToNative({ type: 'bellowsCleanupStorage', version: 2, deleteCache: message.deleteCache !== false, deleteDatasets: message.deleteDatasets !== false }, { timeoutMs: 15000 })
-      .then((res) => sendResponse(res))
+      .then((res) => {
+        invalidateBellowsStatusCache();
+        sendResponse(res);
+      })
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }

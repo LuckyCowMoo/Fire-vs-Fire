@@ -64,6 +64,8 @@ body {
   height: 100vh;
   z-index: 0;
   pointer-events: none;
+  will-change: transform;
+  contain: strict;
 }
 
 /* ============================================================================
@@ -143,19 +145,24 @@ body {
   border-radius: var(--radius-xl);
   background: linear-gradient(
     145deg,
-    rgba(38, 14, 8, 0.72) 0%,
-    rgba(16, 6, 4, 0.84) 100%
+    rgba(34, 12, 7, 0.84) 0%,
+    rgba(14, 5, 3, 0.90) 100%
   );
-  backdrop-filter: blur(28px) saturate(170%);
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-volumetric),
     inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     border-color 0.25s ease,
     box-shadow 0.25s ease;
-  transform-style: preserve-3d;
-  overflow: hidden;
+  backface-visibility: hidden;
+  -webkit-font-smoothing: antialiased;
+  overflow: clip;
+}
+
+.glass-card-3d.is-tilting {
+  transition: transform 0.08s ease-out,
+    border-color 0.25s ease,
+    box-shadow 0.25s ease;
 }
 
 .glass-card-3d::before {
@@ -226,7 +233,6 @@ body {
   color: var(--text-primary);
   background: rgba(255, 98, 24, 0.12);
   border: 1px solid rgba(255, 140, 80, 0.38);
-  backdrop-filter: blur(16px);
   cursor: pointer;
   text-decoration: none;
   transition: all 0.22s ease;
@@ -255,13 +261,11 @@ body {
 @keyframes screenEnter {
   from {
     opacity: 0;
-    transform: translateY(22px) scale(0.985);
-    filter: blur(8px);
+    transform: translateY(16px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
+    transform: translateY(0);
   }
 }
 

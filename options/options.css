@@ -327,8 +327,8 @@ h1, h2, h3, strong {
 
 .particle--behind {
   animation-name: particleFire, particleMomentum;
-  animation-timing-function: var(--fire-ease, cubic-bezier(0.55, 0.08, 0.95, 0.45)), cubic-bezier(0.12, 0.9, 0.22, 1);
-  animation-duration: var(--fire-dur, 0.75s), var(--mom-dur, 0.55s);
+  animation-timing-function: var(--fire-ease, cubic-bezier(0.55, 0.08, 0.95, 0.45)), cubic-bezier(0.22, 0.61, 0.36, 1);
+  animation-duration: var(--fire-dur, 0.75s), var(--mom-dur, 0.75s);
   animation-fill-mode: forwards, forwards;
 }
 

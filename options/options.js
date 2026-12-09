@@ -355,7 +355,7 @@ function spawnParticlesBehindComponent(element, options = {}) {
     particle.style.setProperty('--tx', `${motion.tx.toFixed(1)}px`);
     particle.style.setProperty('--ty', `${motion.ty.toFixed(1)}px`);
     particle.style.setProperty('--fire-dur', `${motion.duration.toFixed(3)}s`);
-    particle.style.setProperty('--mom-dur', `${(motion.duration * 0.75).toFixed(3)}s`);
+    particle.style.setProperty('--mom-dur', `${motion.duration.toFixed(3)}s`);
     particle.style.setProperty('--fire-ease', motion.ease);
 
     targetLayer.appendChild(particle);

@@ -3307,128 +3307,54 @@ function initFloatingEmbers() {
   let width = (canvas.width = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, isPopup ? 420 : 680));
   let height = (canvas.height = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 580));
 
-  // Pre-render 6 ember glow sprites once to avoid per-frame RadialGradient & hsla allocations
-  const SPRITE_SIZE = 32;
-  const SPRITE_HALF = SPRITE_SIZE / 2;
-  const SPRITE_HUES = [14, 20, 26, 32, 38, 44];
-  const emberSprites = SPRITE_HUES.map((hue) => {
-    const off = document.createElement('canvas');
-    off.width = SPRITE_SIZE;
-    off.height = SPRITE_SIZE;
-    const octx = off.getContext('2d');
-    if (octx) {
-      const grad = octx.createRadialGradient(SPRITE_HALF, SPRITE_HALF, 0, SPRITE_HALF, SPRITE_HALF, SPRITE_HALF);
-      grad.addColorStop(0, `hsla(${hue}, 100%, 72%, 1)`);
-      grad.addColorStop(0.45, `hsla(${hue - 6}, 100%, 54%, 0.45)`);
-      grad.addColorStop(1, 'hsla(10, 100%, 40%, 0)');
-      octx.fillStyle = grad;
-      octx.beginPath();
-      octx.arc(SPRITE_HALF, SPRITE_HALF, SPRITE_HALF, 0, Math.PI * 2);
-      octx.fill();
-    }
-    return off;
-  });
-
-  function spawnEmberParticle(p, initial = false) {
-    const target = p || {};
-    target.maxLife = 220 + Math.floor(Math.random() * 240);
-    target.vx = 0.2 + Math.random() * 0.6;
-    target.vy = -0.3 - Math.random() * 0.6;
-    target.r = 1.2 + Math.random() * 2.5;
-    target.baseAlpha = 0.18 + Math.random() * 0.55;
-    target.spriteIdx = Math.floor(Math.random() * emberSprites.length);
-
-    if (initial) {
-      target.x = Math.random() * width;
-      target.y = Math.random() * height;
-      target.age = Math.floor((0.12 + Math.random() * 0.76) * target.maxLife);
-    } else {
-      if (Math.random() < 0.65) {
-        target.x = -10 + Math.random() * width;
-        target.y = height + 4 + Math.random() * 14;
-      } else {
-        target.x = -4 - Math.random() * 14;
-        target.y = Math.random() * (height + 10);
-      }
-      target.age = 0;
-    }
-    return target;
-  }
-
-  const emberCount = isPopup ? 28 : 48;
-  const embers = Array.from({ length: emberCount }, () => spawnEmberParticle({}, true));
-
   window.addEventListener('resize', () => {
     const newWidth = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
     const newHeight = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 1);
-    if (width > 0 && height > 0 && (newWidth !== width || newHeight !== height)) {
-      const scaleX = newWidth / width;
-      const scaleY = newHeight / height;
-      for (const p of embers) {
-        p.x *= scaleX;
-        p.y *= scaleY;
-      }
-    }
     width = canvas.width = newWidth;
     height = canvas.height = newHeight;
   });
 
-  function drawEmbersFrame(dtScale = 1, advance = true) {
-    ctx.clearRect(0, 0, width, height);
-    for (const p of embers) {
-      if (advance) {
-        p.x += p.vx * dtScale;
-        p.y += p.vy * dtScale;
-        p.age += dtScale;
-        if (p.age >= p.maxLife || p.x > width + 20 || p.y < -20) {
-          spawnEmberParticle(p, false);
-        }
-      }
+  const embers = Array.from({ length: 48 }, () => ({
+    x: Math.random() * width,
+    y: Math.random() * height,
+    vx: 0.2 + Math.random() * 0.6,
+    vy: -0.3 - Math.random() * 0.6,
+    r: 1.2 + Math.random() * 2.5,
+    alpha: 0.18 + Math.random() * 0.55,
+    hue: 14 + Math.random() * 32
+  }));
 
-      const lifeRatio = p.age / Math.max(1, p.maxLife);
-      let lifeFade = 1;
-      if (lifeRatio < 0.12) {
-        lifeFade = lifeRatio / 0.12;
-      } else if (lifeRatio > 0.82) {
-        lifeFade = Math.max(0, (1 - lifeRatio) / 0.18);
-      }
-      const alpha = p.baseAlpha * lifeFade;
-      if (alpha <= 0.01) continue;
-
-      const drawR = p.r * 4.2;
-      ctx.globalAlpha = alpha;
-      ctx.drawImage(emberSprites[p.spriteIdx], p.x - drawR, p.y - drawR, drawR * 2, drawR * 2);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  const FRAME_INTERVAL_MS = 33;
   let rafId = null;
-  let lastFrameAt = 0;
-
-  function renderLoop(now) {
+  function renderEmbers() {
     rafId = null;
     if (document.hidden) return;
-    if (lastFrameAt && (now - lastFrameAt) < FRAME_INTERVAL_MS) {
-      rafId = requestAnimationFrame(renderLoop);
-      return;
+    ctx.clearRect(0, 0, width, height);
+    for (const p of embers) {
+      p.x += p.vx;
+      p.y += p.vy;
+      if (p.x > width + 20) p.x = -10;
+      if (p.y < -20) p.y = height + 10;
+
+      const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4.2);
+      grad.addColorStop(0, `hsla(${p.hue}, 100%, 72%, ${p.alpha})`);
+      grad.addColorStop(0.45, `hsla(${p.hue - 6}, 100%, 54%, ${p.alpha * 0.45})`);
+      grad.addColorStop(1, 'hsla(10, 100%, 40%, 0)');
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * 4.2, 0, Math.PI * 2);
+      ctx.fill();
     }
-    const elapsed = lastFrameAt ? (now - lastFrameAt) : FRAME_INTERVAL_MS;
-    lastFrameAt = now;
-    const dtScale = Math.min(2.5, elapsed / 16.67);
-    drawEmbersFrame(dtScale, true);
-    rafId = requestAnimationFrame(renderLoop);
+    rafId = requestAnimationFrame(renderEmbers);
   }
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && rafId === null) {
-      lastFrameAt = 0;
-      rafId = requestAnimationFrame(renderLoop);
+      rafId = requestAnimationFrame(renderEmbers);
     }
   });
 
-  drawEmbersFrame(1, false);
-  rafId = requestAnimationFrame(renderLoop);
+  rafId = requestAnimationFrame(renderEmbers);
 }
 
 // ============================================================================

@@ -329,9 +329,49 @@ function spawnParticlesBehindComponent(element, options = {}) {
   const sizeScale = particleSizeScale(options.intensity);
   let maxDurMs = 0;
 
+  const REACH_TOP = 112;
+  const REACH_SIDE = 42;
+  const REACH_BOTTOM = 6;
+  const hasDeadZone = rect.width > REACH_SIDE * 2 && rect.height > REACH_TOP + REACH_BOTTOM;
+
   for (let i = 0; i < count; i += 1) {
-    const px = rect.left + Math.random() * rect.width;
-    const py = rect.top + Math.random() * rect.height;
+    let px = rect.left + Math.random() * rect.width;
+    let py = rect.top + Math.random() * rect.height;
+
+    if (hasDeadZone) {
+      let tries = 0;
+      while (
+        tries < 12 &&
+        px > rect.left + REACH_SIDE &&
+        px < rect.right - REACH_SIDE &&
+        py > rect.top + REACH_TOP &&
+        py < rect.bottom - REACH_BOTTOM
+      ) {
+        px = rect.left + Math.random() * rect.width;
+        py = rect.top + Math.random() * rect.height;
+        tries += 1;
+      }
+      if (
+        px > rect.left + REACH_SIDE &&
+        px < rect.right - REACH_SIDE &&
+        py > rect.top + REACH_TOP &&
+        py < rect.bottom - REACH_BOTTOM
+      ) {
+        const topArea = rect.width * REACH_TOP;
+        const sideArea = Math.max(0, rect.height - REACH_TOP) * REACH_SIDE * 2;
+        const roll = Math.random() * (topArea + sideArea);
+        if (roll < topArea) {
+          px = rect.left + Math.random() * rect.width;
+          py = rect.top + Math.random() * REACH_TOP;
+        } else {
+          const onLeft = Math.random() < 0.5;
+          px = onLeft
+            ? rect.left + Math.random() * REACH_SIDE
+            : rect.right - Math.random() * REACH_SIDE;
+          py = rect.top + REACH_TOP + Math.random() * Math.max(1, rect.height - REACH_TOP);
+        }
+      }
+    }
 
     let dx = px - cx;
     let dy = py - cy;

@@ -307,6 +307,8 @@ function spawnParticlesBehindComponent(element, options = {}) {
 
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
+  const halfW = Math.max(1, rect.width / 2);
+  const halfH = Math.max(1, rect.height / 2);
   const autoCount = Math.min(28, Math.max(10, Math.round((rect.width + rect.height) / 14)));
   const count = options.count ?? autoCount;
   const sizeScale = particleSizeScale(options.intensity);
@@ -326,25 +328,17 @@ function spawnParticlesBehindComponent(element, options = {}) {
     }
     const nx = dx / len;
     const ny = dy / len;
+    const radialRatio = Math.min(1, Math.hypot(dx / halfW, dy / halfH));
 
-    const txEdge = nx > 1e-4 ? (rect.right - px) / nx : (nx < -1e-4 ? (rect.left - px) / nx : 9999);
-    const tyEdge = ny > 1e-4 ? (rect.bottom - py) / ny : (ny < -1e-4 ? (rect.top - py) / ny : 9999);
-    const distToEdge = Math.max(0, Math.min(txEdge, tyEdge));
-    const edgePush = 8 + Math.random() * 18;
-    const pushDist = distToEdge + edgePush;
+    const speed = (16 + Math.random() * 28) * (0.45 + 0.55 * radialRatio);
+    const pushX = nx * speed + (Math.random() - 0.5) * 10;
+    const pushY = ny * (speed * 0.4);
 
-    const tx0 = nx * pushDist;
-    const ty0 = ny * pushDist;
-    const rise = 42 + Math.random() * 76;
-    const horizontalDrift = nx * (6 + Math.random() * 14) + (Math.random() - 0.5) * 30;
-    const tx = tx0 + horizontalDrift;
-    const ty = ty0 - rise;
-    const duration = 0.58 + Math.random() * 0.68;
-
+    const motion = fireMotionProfile();
     const particle = document.createElement('span');
     particle.className = 'particle particle--behind';
 
-    const width = (2.2 + Math.random() * 3.8) * sizeScale;
+    const width = (2 + Math.random() * 4) * sizeScale;
     const height = width * (1.45 + Math.random() * 1.35);
     const color = pickParticleColor(options);
 
@@ -354,15 +348,20 @@ function spawnParticlesBehindComponent(element, options = {}) {
     particle.style.height = `${height}px`;
     particle.style.background = color;
     particle.style.boxShadow = `0 0 ${(4 + Math.random() * 6) * sizeScale}px ${color}`;
-    particle.style.setProperty('--tx0', `${tx0.toFixed(1)}px`);
-    particle.style.setProperty('--ty0', `${ty0.toFixed(1)}px`);
-    particle.style.setProperty('--tx', `${tx.toFixed(1)}px`);
-    particle.style.setProperty('--ty', `${ty.toFixed(1)}px`);
-    particle.style.animationDuration = `${duration.toFixed(3)}s`;
-    particle.style.animationTimingFunction = pickParticleEase();
+    particle.style.setProperty('--push-x', `${pushX.toFixed(1)}px`);
+    particle.style.setProperty('--push-y', `${pushY.toFixed(1)}px`);
+    particle.style.setProperty('--tx0', `${motion.tx0.toFixed(1)}px`);
+    particle.style.setProperty('--ty0', `${motion.ty0.toFixed(1)}px`);
+    particle.style.setProperty('--tx', `${motion.tx.toFixed(1)}px`);
+    particle.style.setProperty('--ty', `${motion.ty.toFixed(1)}px`);
+    particle.style.setProperty('--fire-dur', `${motion.duration.toFixed(3)}s`);
+    particle.style.setProperty('--mom-dur', `${(motion.duration * 0.75).toFixed(3)}s`);
+    particle.style.setProperty('--fire-ease', motion.ease);
 
     targetLayer.appendChild(particle);
-    particle.addEventListener('animationend', () => particle.remove(), { once: true });
+    particle.addEventListener('animationend', (e) => {
+      if (e.animationName === 'particleFire') particle.remove();
+    });
   }
 }
 

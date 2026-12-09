@@ -296,6 +296,20 @@ function spawnParticles(clientX, clientY, options = {}) {
   }
 }
 
+const shieldTimers = new WeakMap();
+
+function shieldComponentDuringBurst(element, durationMs) {
+  if (!element || !element.classList) return;
+  const prev = shieldTimers.get(element);
+  if (prev) clearTimeout(prev);
+  element.classList.add('fvf-particle-shield');
+  const tid = setTimeout(() => {
+    shieldTimers.delete(element);
+    element.classList.remove('fvf-particle-shield');
+  }, Math.max(200, durationMs + 60));
+  shieldTimers.set(element, tid);
+}
+
 function spawnParticlesBehindComponent(element, options = {}) {
   const targetLayer = particleBackLayerEl || particleLayerEl;
   if (prefersReducedMotion || !targetLayer || !element || !element.getBoundingClientRect) return;
@@ -309,9 +323,11 @@ function spawnParticlesBehindComponent(element, options = {}) {
   const cy = rect.top + rect.height / 2;
   const halfW = Math.max(1, rect.width / 2);
   const halfH = Math.max(1, rect.height / 2);
-  const autoCount = Math.min(28, Math.max(10, Math.round((rect.width + rect.height) / 14)));
+  const areaScale = Math.sqrt(Math.max(1, rect.width * rect.height));
+  const autoCount = Math.min(72, Math.max(8, Math.round((rect.width + rect.height) / 14 + areaScale / 5.5)));
   const count = options.count ?? autoCount;
   const sizeScale = particleSizeScale(options.intensity);
+  let maxDurMs = 0;
 
   for (let i = 0; i < count; i += 1) {
     const px = rect.left + Math.random() * rect.width;
@@ -335,6 +351,7 @@ function spawnParticlesBehindComponent(element, options = {}) {
     const pushY = ny * (speed * 0.4);
 
     const motion = fireMotionProfile();
+    if (motion.duration * 1000 > maxDurMs) maxDurMs = motion.duration * 1000;
     const particle = document.createElement('span');
     particle.className = 'particle particle--behind';
 
@@ -363,6 +380,8 @@ function spawnParticlesBehindComponent(element, options = {}) {
       if (e.animationName === 'particleFire') particle.remove();
     });
   }
+
+  shieldComponentDuringBurst(element, maxDurMs);
 }
 
 function spawnColorParticles(clientX, clientY, rgb, sliderValue = 0) {
@@ -398,9 +417,10 @@ function initCollapsibleAnimations() {
           iframe.src = iframe.dataset.src;
         }
       }
-      if (!prefersReducedMotion && (performance.now() - lastBehindClickAt) > 160) {
-        const summary = details.querySelector('.collapsible-summary') || details;
-        spawnParticlesBehindComponent(summary);
+      if (!prefersReducedMotion) {
+        requestAnimationFrame(() => {
+          spawnParticlesBehindComponent(details);
+        });
       }
     });
   });
@@ -418,9 +438,11 @@ function initInteractionParticles() {
     'click',
     (event) => {
       if (event.target instanceof HTMLInputElement && event.target.type === 'range') return;
+      if (event.target instanceof HTMLSelectElement) return;
+      if (event.target.closest && event.target.closest('.collapsible-summary')) return;
 
       const target = event.target.closest(
-        'button, .nav-pill-btn, .switch, select, .category-tile, .mode-btn, .other-projects-btn, .btn, .appearance-toggle-card, .modality-pick-card, .btn-pick-classifier, .collapsible-summary, .update-banner-btn'
+        'button, .nav-pill-btn, .switch, .category-tile, .mode-btn, .other-projects-btn, .btn, .appearance-toggle-card, .modality-pick-card, .btn-pick-classifier, .update-banner-btn'
       );
       if (!target) return;
 
@@ -472,6 +494,16 @@ function animateCategoryPanelEntrance() {
   categoryPanelEl.classList.remove('category-panel--drop-in');
   void categoryPanelEl.offsetWidth;
   categoryPanelEl.classList.add('category-panel--drop-in');
+  categoryPanelEl.addEventListener(
+    'animationend',
+    () => {
+      categoryPanelEl.classList.remove('category-panel--drop-in');
+    },
+    { once: true }
+  );
+  requestAnimationFrame(() => {
+    spawnParticlesBehindComponent(categoryPanelEl);
+  });
 }
 
 const CATEGORY_PANEL_MODE = {

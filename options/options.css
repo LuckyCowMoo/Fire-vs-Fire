@@ -311,7 +311,12 @@ h1, h2, h3, strong {
 }
 
 .particle-layer.particle-layer--behind {
-  z-index: 3;
+  z-index: 500;
+}
+
+.fvf-particle-shield {
+  position: relative;
+  z-index: 600 !important;
 }
 
 .particle {
@@ -2158,21 +2163,6 @@ body {
 .popup-root {
   position: relative;
   z-index: auto;
-}
-
-.popup-root button,
-.popup-root .btn,
-.popup-root .switch,
-.popup-root select,
-.popup-root .category-tile,
-.popup-root .mode-toggle,
-.popup-root .other-projects-btn,
-.popup-root .update-banner-btn,
-.popup-root .appearance-toggle-card,
-.popup-root .modality-pick-card,
-.popup-root .active-classifier-item {
-  position: relative;
-  z-index: 4;
 }
 
 .quick-nav-bar {

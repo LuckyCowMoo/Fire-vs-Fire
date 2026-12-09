@@ -3325,13 +3325,17 @@ function initFloatingEmbers() {
   }));
 
   let rafId = null;
-  function renderEmbers() {
+  let lastFrameAt = 0;
+  function renderEmbers(now) {
     rafId = null;
     if (document.hidden) return;
+    const elapsed = lastFrameAt ? (now - lastFrameAt) : 16.67;
+    lastFrameAt = now;
+    const dtScale = Math.min(3, Math.max(0.1, elapsed / 16.67));
     ctx.clearRect(0, 0, width, height);
     for (const p of embers) {
-      p.x += p.vx;
-      p.y += p.vy;
+      p.x += p.vx * dtScale;
+      p.y += p.vy * dtScale;
       if (p.x > width + 20) p.x = -10;
       if (p.y < -20) p.y = height + 10;
 
@@ -3350,6 +3354,7 @@ function initFloatingEmbers() {
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && rafId === null) {
+      lastFrameAt = 0;
       rafId = requestAnimationFrame(renderEmbers);
     }
   });

@@ -330,8 +330,8 @@ function spawnParticlesBehindComponent(element, options = {}) {
     const ny = dy / len;
     const radialRatio = Math.min(1, Math.hypot(dx / halfW, dy / halfH));
 
-    const speed = (16 + Math.random() * 28) * (0.45 + 0.55 * radialRatio);
-    const pushX = nx * speed + (Math.random() - 0.5) * 10;
+    const speed = ((16 + Math.random() * 28) / 3) * (0.45 + 0.55 * radialRatio);
+    const pushX = nx * speed + (Math.random() - 0.5) * 3.3;
     const pushY = ny * (speed * 0.4);
 
     const motion = fireMotionProfile();

@@ -33,9 +33,14 @@ const enableManualBlurContextMenuInput = document.getElementById('enableManualBl
 const minTextLengthInput = document.getElementById('minTextLength');
 
 const pauseOnBatteryInput = document.getElementById('pauseOnBattery');
-const pauseBelowThresholdInput = document.getElementById('pauseBelowThreshold');
 const batteryThresholdSelect = document.getElementById('batteryThreshold');
 const pauseOnVramPressureInput = document.getElementById('pauseOnVramPressure');
+
+function syncBatteryThresholdAppearance() {
+  if (!batteryThresholdSelect) return;
+  const val = parseInt(batteryThresholdSelect.value || '0', 10) || 0;
+  batteryThresholdSelect.classList.toggle('is-active', val > 0);
+}
 
 let isHostConnected = false;
 let calloutAllowed = false;
@@ -267,6 +272,12 @@ function pointerCoords(event) {
 function initCollapsibleAnimations() {
   document.querySelectorAll('.collapsible').forEach((details) => {
     details.addEventListener('toggle', () => {
+      if (details.id === 'donate-section' && details.open) {
+        const iframe = document.getElementById('kofiframe-options');
+        if (iframe && !iframe.getAttribute('src') && iframe.dataset.src) {
+          iframe.src = iframe.dataset.src;
+        }
+      }
       if (details.open && !prefersReducedMotion) {
         spawnParticles(lastPointer.x, lastPointer.y, { count: 8 });
       }
@@ -353,9 +364,25 @@ let categoryPanelState = {
 let availableClassifiers = [];
 let ensembleConfigs = [];
 let runStateTimer = null;
+let bellowsBannerTimer = null;
+const startupTimers = [];
 let classifierTimings = {};
 let selectedCategoryIndex = 0;
 let lockedPopupWidth = 0;
+let refreshActiveReplaceLibrarySelector = null;
+let cachedSliderFill = '';
+let cachedSliderTrack = '';
+const pageOpenedAt = performance.now();
+let lastFocusRefreshAt = 0;
+
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  try {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      cachedSliderFill = '';
+      cachedSliderTrack = '';
+    });
+  } catch (_) {}
+}
 
 function getDocumentScrollY() {
   return window.scrollY || document.documentElement.scrollTop || 0;
@@ -411,6 +438,14 @@ function getPreviewImageUrl() {
   return './preview-fire.jpg';
 }
 
+function setStatusLogoSrc(relPath) {
+  if (!statusLogoEl || !ext.runtime?.getURL) return;
+  const nextUrl = ext.runtime.getURL(relPath);
+  if (statusLogoEl.src !== nextUrl) {
+    statusLogoEl.src = nextUrl;
+  }
+}
+
 function updateHeaderStatus() {
   if (!runStateEl || !runStateTextEl) return;
   runStateEl.className = 'run-state';
@@ -418,38 +453,28 @@ function updateHeaderStatus() {
   if (!isHostConnected) {
     runStateEl.classList.add('disconnected');
     runStateTextEl.textContent = 'Native Host Disconnected';
-    if (statusLogoEl && ext.runtime?.getURL) {
-      statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
-    }
+    setStatusLogoSrc('icons/icon.svg');
   } else if (enabledInput && !enabledInput.checked) {
     runStateEl.classList.add('paused');
     runStateTextEl.textContent = 'Connected — Paused (Disabled)';
-    if (statusLogoEl && ext.runtime?.getURL) {
-      statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
-    }
+    setStatusLogoSrc('icons/icon.svg');
   } else if (isPowerPaused) {
     runStateEl.classList.add('paused');
     const reason = (currentPowerStatus && currentPowerStatus.vram_pressure && pauseOnVramPressureInput?.checked)
       ? 'giving way'
       : ((currentPowerStatus && currentPowerStatus.is_plugged_in === false) ? 'On Battery' : 'Low Battery');
     runStateTextEl.textContent = `Connected — Paused (${reason})`;
-    if (statusLogoEl && ext.runtime?.getURL) {
-      statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
-    }
+    setStatusLogoSrc('icons/icon.svg');
   } else if (isClassifying) {
     runStateEl.classList.add('loading');
     runStateTextEl.textContent = classifyCount > 0
       ? `Connected — Classifying (${classifyCount})`
       : 'Connected — Classifying';
-    if (statusLogoEl && ext.runtime?.getURL) {
-      statusLogoEl.src = ext.runtime.getURL('icons/icon-loading.svg');
-    }
+    setStatusLogoSrc('icons/icon-loading.svg');
   } else {
     runStateEl.classList.add('idle');
     runStateTextEl.textContent = 'Connected — Idle';
-    if (statusLogoEl && ext.runtime?.getURL) {
-      statusLogoEl.src = ext.runtime.getURL('icons/icon.svg');
-    }
+    setStatusLogoSrc('icons/icon.svg');
   }
 
   updateCalloutVisibility();
@@ -527,9 +552,9 @@ function updatePowerUI(power) {
   const pct = typeof power.battery_percent === 'number' ? power.battery_percent : null;
 
   const pauseOnBattery = pauseOnBatteryInput ? pauseOnBatteryInput.checked : false;
-  const pauseBelow = pauseBelowThresholdInput ? pauseBelowThresholdInput.checked : false;
+  const threshold = parseInt(batteryThresholdSelect ? batteryThresholdSelect.value : '0', 10) || 0;
+  const pauseBelow = threshold > 0;
   const pauseOnVram = pauseOnVramPressureInput ? pauseOnVramPressureInput.checked : false;
-  const threshold = parseInt(batteryThresholdSelect ? batteryThresholdSelect.value : '20', 10);
 
   isPowerPaused = (pauseOnBattery && !isPlugged) ||
                   (pauseBelow && pct != null && pct <= threshold) ||
@@ -552,10 +577,12 @@ function updateSliderBackground(slider) {
   const max = parseFloat(slider.max) || 100;
   const value = parseFloat(slider.value) || 0;
   const percent = ((value - min) / (max - min)) * 100;
-  const root = getComputedStyle(document.documentElement);
-  const fill = root.getPropertyValue('--slider-fill').trim() || '#ff4400';
-  const track = root.getPropertyValue('--slider-track').trim() || '#260a00';
-  slider.style.background = `linear-gradient(to right, ${fill} 0%, ${fill} ${percent}%, ${track} ${percent}%, ${track} 100%)`;
+  if (!cachedSliderFill || !cachedSliderTrack) {
+    const root = getComputedStyle(document.documentElement);
+    cachedSliderFill = root.getPropertyValue('--slider-fill').trim() || '#ff4400';
+    cachedSliderTrack = root.getPropertyValue('--slider-track').trim() || '#260a00';
+  }
+  slider.style.background = `linear-gradient(to right, ${cachedSliderFill} 0%, ${cachedSliderFill} ${percent}%, ${cachedSliderTrack} ${percent}%, ${cachedSliderTrack} 100%)`;
 }
 
 function getEnsembleAccentColor(ensemble) {
@@ -749,6 +776,7 @@ function createLivePreview(ensemble) {
     imageWrap.className = 'preview-image-wrap';
 
     targetEl = document.createElement('img');
+    targetEl.decoding = 'async';
     targetEl.src = getPreviewImageUrl();
     targetEl.alt = 'Preview';
     targetEl.addEventListener('load', () => {
@@ -1752,6 +1780,7 @@ function renderClassifierPicker(classifierNamesById) {
 }
 
 function renderCategoryPanel(index, classifierNamesById) {
+  refreshActiveReplaceLibrarySelector = null;
   if (!categoryPanelEl) return;
 
   if (categoryPanelState.mode === CATEGORY_PANEL_MODE.PICK_MODALITY) {
@@ -2168,6 +2197,7 @@ function renderCategoryPanel(index, classifierNamesById) {
     });
     categoryPanelEl.appendChild(replaceRow);
     renderReplaceLibrarySelector();
+    refreshActiveReplaceLibrarySelector = renderReplaceLibrarySelector;
     categoryPanelEl.appendChild(libraryRow);
 
     // 2. Badge mode control
@@ -2409,10 +2439,10 @@ function renderEnsembles(options = {}) {
     categoryPanelEl.innerHTML = '';
   }
 
-  requestAnimationFrame(() => {
-    stabilizePopupWidth();
+  if (scrollY > 0) {
     restoreDocumentScrollY(scrollY);
-  });
+  }
+  requestAnimationFrame(stabilizePopupWidth);
 }
 
 function resolveSuggestedThreshold(model) {
@@ -2570,8 +2600,8 @@ function writeUiSnapshotCache() {
       investigator: Boolean(investigatorInput?.checked),
       minImageDimension: parseInt(minImageDimensionInput?.value || '80', 10) || 80,
       pauseOnBattery: Boolean(pauseOnBatteryInput?.checked),
-      pauseBelowThreshold: Boolean(pauseBelowThresholdInput?.checked),
-      batteryThreshold: String(batteryThresholdSelect?.value || '20'),
+      pauseBelowThreshold: (parseInt(batteryThresholdSelect?.value || '0', 10) || 0) > 0,
+      batteryThreshold: String(batteryThresholdSelect?.value || '0'),
       pauseOnVramPressure: Boolean(pauseOnVramPressureInput?.checked),
       classificationDelay: parseInt(classificationDelayInput?.value || '100', 10) || 100,
       imageCaptureQuality: parseFloat(imageCaptureQualityInput?.value || '1') || 1,
@@ -2584,6 +2614,7 @@ function writeUiSnapshotCache() {
       ensembleConfigsV2: ensembleConfigs,
       classifierTimings,
       availableClassifiers,
+      availableImageLibraries,
       latestUpdateStatus
     };
     window.localStorage.setItem(UI_SNAPSHOT_CACHE_KEY, JSON.stringify(snapshot));
@@ -2624,11 +2655,13 @@ function applySettingsToUI(res, { render = true } = {}) {
   if (pauseOnBatteryInput && typeof res.pauseOnBattery === 'boolean') {
     pauseOnBatteryInput.checked = res.pauseOnBattery;
   }
-  if (pauseBelowThresholdInput && typeof res.pauseBelowThreshold === 'boolean') {
-    pauseBelowThresholdInput.checked = res.pauseBelowThreshold;
-  }
-  if (batteryThresholdSelect && (typeof res.batteryThreshold === 'number' || typeof res.batteryThreshold === 'string')) {
-    batteryThresholdSelect.value = String(res.batteryThreshold);
+  if (batteryThresholdSelect) {
+    if (res.pauseBelowThreshold === false) {
+      batteryThresholdSelect.value = '0';
+    } else if (typeof res.batteryThreshold === 'number' || typeof res.batteryThreshold === 'string') {
+      batteryThresholdSelect.value = String(res.batteryThreshold);
+    }
+    syncBatteryThresholdAppearance();
   }
   if (pauseOnVramPressureInput && typeof res.pauseOnVramPressure === 'boolean') {
     pauseOnVramPressureInput.checked = res.pauseOnVramPressure;
@@ -2663,6 +2696,9 @@ function applySettingsToUI(res, { render = true } = {}) {
 
   if (Array.isArray(res.availableClassifiers) && res.availableClassifiers.length) {
     availableClassifiers = res.availableClassifiers;
+  }
+  if (Array.isArray(res.availableImageLibraries)) {
+    availableImageLibraries = res.availableImageLibraries;
   }
   if (res.classifierTimings && typeof res.classifierTimings === 'object') {
     classifierTimings = res.classifierTimings;
@@ -2867,16 +2903,13 @@ if (pauseOnBatteryInput) {
   });
 }
 
-if (pauseBelowThresholdInput) {
-  pauseBelowThresholdInput.addEventListener('change', async () => {
-    await saveSetting('pauseBelowThreshold', pauseBelowThresholdInput.checked);
-    await refreshPowerStatus();
-  });
-}
-
 if (batteryThresholdSelect) {
+  syncBatteryThresholdAppearance();
   batteryThresholdSelect.addEventListener('change', async () => {
-    await saveSetting('batteryThreshold', parseInt(batteryThresholdSelect.value, 10));
+    const val = parseInt(batteryThresholdSelect.value || '0', 10) || 0;
+    syncBatteryThresholdAppearance();
+    await saveSetting('batteryThreshold', val);
+    await saveSetting('pauseBelowThreshold', val > 0);
     await refreshPowerStatus();
   });
 }
@@ -2934,8 +2967,12 @@ initCollapsibleAnimations();
 initInteractionParticles();
 load().then(() => {
   requestAnimationFrame(stabilizePopupWidth);
-  fetchModels().catch(() => {});
-  fetchImageLibraries().catch(() => {});
+  startupTimers.push(setTimeout(() => {
+    fetchModels().catch(() => {});
+  }, 80));
+  startupTimers.push(setTimeout(() => {
+    fetchImageLibraries().catch(() => {});
+  }, 160));
 });
 refreshRunState();
 runStateTimer = setInterval(refreshRunState, 1200);
@@ -2972,6 +3009,13 @@ window.addEventListener('beforeunload', () => {
   if (runStateTimer) {
     clearInterval(runStateTimer);
     runStateTimer = null;
+  }
+  if (bellowsBannerTimer) {
+    clearInterval(bellowsBannerTimer);
+    bellowsBannerTimer = null;
+  }
+  while (startupTimers.length) {
+    clearTimeout(startupTimers.pop());
   }
 });
 
@@ -3186,15 +3230,27 @@ async function fetchImageLibraries() {
     const resp = await ext.runtime.sendMessage({ type: 'LIST_IMAGE_LIBRARIES' });
     if (resp && resp.ok && Array.isArray(resp.libraries)) {
       const changed = JSON.stringify(availableImageLibraries) !== JSON.stringify(resp.libraries);
-      availableImageLibraries = resp.libraries;
-      if (changed && categoryPanelEl && !categoryPanelEl.hidden) {
-        renderEnsembles();
+      if (changed) {
+        availableImageLibraries = resp.libraries;
+        writeUiSnapshotCache();
+        if (categoryPanelEl && !categoryPanelEl.hidden) {
+          if (typeof refreshActiveReplaceLibrarySelector === 'function') {
+            refreshActiveReplaceLibrarySelector();
+          } else {
+            renderEnsembles();
+          }
+        }
       }
     }
   } catch (_) {}
 }
 
 window.addEventListener('focus', () => {
+  const now = performance.now();
+  if (now - pageOpenedAt < 2500 || now - lastFocusRefreshAt < 2500) {
+    return;
+  }
+  lastFocusRefreshAt = now;
   if (settingsLoaded) {
     fetchModels().catch(() => {});
     fetchImageLibraries().catch(() => {});
@@ -3223,10 +3279,12 @@ async function refreshBellowsBanner() {
   }
 }
 
-setInterval(() => {
+bellowsBannerTimer = setInterval(() => {
   refreshBellowsBanner().catch(() => {});
 }, 6000);
-refreshBellowsBanner().catch(() => {});
+startupTimers.push(setTimeout(() => {
+  refreshBellowsBanner().catch(() => {});
+}, 300));
 
 // Initialize accent sliders on load
 [classificationDelayInput, imageCaptureQualityInput].forEach((el) => {
@@ -3249,6 +3307,28 @@ function initFloatingEmbers() {
   let width = (canvas.width = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, isPopup ? 420 : 680));
   let height = (canvas.height = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 580));
 
+  // Pre-render 6 ember glow sprites once to avoid per-frame RadialGradient & hsla allocations
+  const SPRITE_SIZE = 32;
+  const SPRITE_HALF = SPRITE_SIZE / 2;
+  const SPRITE_HUES = [14, 20, 26, 32, 38, 44];
+  const emberSprites = SPRITE_HUES.map((hue) => {
+    const off = document.createElement('canvas');
+    off.width = SPRITE_SIZE;
+    off.height = SPRITE_SIZE;
+    const octx = off.getContext('2d');
+    if (octx) {
+      const grad = octx.createRadialGradient(SPRITE_HALF, SPRITE_HALF, 0, SPRITE_HALF, SPRITE_HALF, SPRITE_HALF);
+      grad.addColorStop(0, `hsla(${hue}, 100%, 72%, 1)`);
+      grad.addColorStop(0.45, `hsla(${hue - 6}, 100%, 54%, 0.45)`);
+      grad.addColorStop(1, 'hsla(10, 100%, 40%, 0)');
+      octx.fillStyle = grad;
+      octx.beginPath();
+      octx.arc(SPRITE_HALF, SPRITE_HALF, SPRITE_HALF, 0, Math.PI * 2);
+      octx.fill();
+    }
+    return off;
+  });
+
   function spawnEmberParticle(p, initial = false) {
     const target = p || {};
     target.maxLife = 220 + Math.floor(Math.random() * 240);
@@ -3256,7 +3336,7 @@ function initFloatingEmbers() {
     target.vy = -0.3 - Math.random() * 0.6;
     target.r = 1.2 + Math.random() * 2.5;
     target.baseAlpha = 0.18 + Math.random() * 0.55;
-    target.hue = 14 + Math.random() * 32;
+    target.spriteIdx = Math.floor(Math.random() * emberSprites.length);
 
     if (initial) {
       target.x = Math.random() * width;
@@ -3275,7 +3355,8 @@ function initFloatingEmbers() {
     return target;
   }
 
-  const embers = Array.from({ length: 48 }, () => spawnEmberParticle({}, true));
+  const emberCount = isPopup ? 28 : 48;
+  const embers = Array.from({ length: emberCount }, () => spawnEmberParticle({}, true));
 
   window.addEventListener('resize', () => {
     const newWidth = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
@@ -3292,13 +3373,13 @@ function initFloatingEmbers() {
     height = canvas.height = newHeight;
   });
 
-  function drawEmbersFrame(advance = true) {
+  function drawEmbersFrame(dtScale = 1, advance = true) {
     ctx.clearRect(0, 0, width, height);
     for (const p of embers) {
       if (advance) {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.age += 1;
+        p.x += p.vx * dtScale;
+        p.y += p.vy * dtScale;
+        p.age += dtScale;
         if (p.age >= p.maxLife || p.x > width + 20 || p.y < -20) {
           spawnEmberParticle(p, false);
         }
@@ -3314,33 +3395,39 @@ function initFloatingEmbers() {
       const alpha = p.baseAlpha * lifeFade;
       if (alpha <= 0.01) continue;
 
-      const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4.2);
-      grad.addColorStop(0, `hsla(${p.hue}, 100%, 72%, ${alpha})`);
-      grad.addColorStop(0.45, `hsla(${p.hue - 6}, 100%, 54%, ${alpha * 0.45})`);
-      grad.addColorStop(1, 'hsla(10, 100%, 40%, 0)');
-
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r * 4.2, 0, Math.PI * 2);
-      ctx.fill();
+      const drawR = p.r * 4.2;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(emberSprites[p.spriteIdx], p.x - drawR, p.y - drawR, drawR * 2, drawR * 2);
     }
+    ctx.globalAlpha = 1;
   }
 
+  const FRAME_INTERVAL_MS = 33;
   let rafId = null;
-  function renderLoop() {
+  let lastFrameAt = 0;
+
+  function renderLoop(now) {
     rafId = null;
     if (document.hidden) return;
-    drawEmbersFrame(true);
+    if (lastFrameAt && (now - lastFrameAt) < FRAME_INTERVAL_MS) {
+      rafId = requestAnimationFrame(renderLoop);
+      return;
+    }
+    const elapsed = lastFrameAt ? (now - lastFrameAt) : FRAME_INTERVAL_MS;
+    lastFrameAt = now;
+    const dtScale = Math.min(2.5, elapsed / 16.67);
+    drawEmbersFrame(dtScale, true);
     rafId = requestAnimationFrame(renderLoop);
   }
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && rafId === null) {
+      lastFrameAt = 0;
       rafId = requestAnimationFrame(renderLoop);
     }
   });
 
-  drawEmbersFrame(false);
+  drawEmbersFrame(1, false);
   rafId = requestAnimationFrame(renderLoop);
 }
 
@@ -3400,10 +3487,10 @@ function initNavButtonsAndHostUpdater() {
     }
   }
 
-  async function refreshHostStatus() {
+  async function refreshHostStatus({ force = false } = {}) {
     let hostVer = '';
     try {
-      const resp = await ext.runtime.sendMessage({ type: 'CHECK_NATIVE_HOST' });
+      const resp = await ext.runtime.sendMessage({ type: 'CHECK_NATIVE_HOST', force: Boolean(force) });
       isHostConnected = Boolean(resp && resp.connected);
       hostVer = resp && resp.hostResponse && resp.hostResponse.version ? String(resp.hostResponse.version) : '';
       if (badgeEl) {
@@ -3455,7 +3542,7 @@ function initNavButtonsAndHostUpdater() {
       calloutRecheckBtn.disabled = true;
       calloutRecheckBtn.textContent = 'Checking…';
       try {
-        await refreshHostStatus();
+        await refreshHostStatus({ force: true });
         await fetchModels({ forceUpdateCheck: false });
       } finally {
         calloutRecheckBtn.disabled = false;
@@ -3473,7 +3560,7 @@ function initNavButtonsAndHostUpdater() {
         badgeEl.textContent = 'Connecting…';
       }
       if (detailEl) detailEl.textContent = 'Testing native messaging connection…';
-      await refreshHostStatus();
+      await refreshHostStatus({ force: true });
       reconnectBtn.disabled = false;
     });
   }
@@ -3639,7 +3726,9 @@ function initNavButtonsAndHostUpdater() {
     });
   }
 
-  refreshHostStatus();
+  startupTimers.push(setTimeout(() => {
+    refreshHostStatus();
+  }, 40));
 }
 
 function initCommunityReportingSettings() {
@@ -3814,6 +3903,10 @@ function initCommunityReportingSettings() {
   });
 }
 
-initFloatingEmbers();
+requestAnimationFrame(() => {
+  requestAnimationFrame(() => {
+    initFloatingEmbers();
+  });
+});
 initNavButtonsAndHostUpdater();
 initCommunityReportingSettings();

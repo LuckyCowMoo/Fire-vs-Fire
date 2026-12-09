@@ -773,7 +773,7 @@ function createModelTileElement(model) {
     const rateText = formatTileClassifierRate(model.id, model.modality);
     const isBench = activeBenchmarks.has(model.id);
     if (rateText && !isBench) {
-      speedSlotHtml = `<span class="model-arch-chip">Speed: ${rateText}</span>`;
+      speedSlotHtml = `<span class="model-arch-chip">Speed: <button type="button" class="btn-tile-benchmark" data-model-id="${model.id}" title="Click to re-benchmark this classifier on this machine">${rateText}</button></span>`;
     } else {
       speedSlotHtml = `<span class="model-arch-chip">Speed: <button type="button" class="btn-tile-benchmark" data-model-id="${model.id}" ${isBench ? 'disabled' : ''} title="Run a short inference benchmark to measure model speed on this machine">${isBench ? 'Benchmarking…' : 'Benchmark'}</button></span>`;
     }
@@ -1095,6 +1095,7 @@ function handleDownloadProgressEvent(progress) {
 
 async function benchmarkSingleModel(modelId, modality, btnEl) {
   if (!modelId || activeBenchmarks.has(modelId)) return;
+  const previousLabel = btnEl ? btnEl.textContent : 'Benchmark';
   activeBenchmarks.add(modelId);
 
   if (btnEl) {
@@ -1121,7 +1122,7 @@ async function benchmarkSingleModel(modelId, modality, btnEl) {
       btnEl.textContent = 'Benchmark failed';
       setTimeout(() => {
         if (btnEl.isConnected && !activeBenchmarks.has(modelId)) {
-          btnEl.textContent = 'Benchmark';
+          btnEl.textContent = previousLabel || 'Benchmark';
         }
       }, 2200);
     }

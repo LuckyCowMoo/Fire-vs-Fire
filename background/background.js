@@ -26,6 +26,24 @@ const MAX_PAGE_USED_SESSIONS = 60;
 // Short-lived cancellation map ("${pageId}|${itemId}" -> timestamp) so superseded fetches abort before submit
 const supersededItemKeys = new Map();
 
+// Lightweight IPC caches in persistent background page so popup opens are instantaneous
+const IPC_CACHE_TTL_MS = 60000;
+const IPC_CACHE_REVALIDATE_MS = 15000;
+let cachedListModels = { data: null, timestamp: 0, inflight: null };
+let cachedImageLibraries = { data: null, timestamp: 0, inflight: null };
+let lastNativePongAt = 0;
+let lastKnownHostVersion = '';
+
+function invalidateModelCaches() {
+  cachedListModels.data = null;
+  cachedListModels.timestamp = 0;
+}
+
+function invalidateImageLibraryCaches() {
+  cachedImageLibraries.data = null;
+  cachedImageLibraries.timestamp = 0;
+}
+
 function markSupersededItems(scopeKey, itemIds) {
   if (!Array.isArray(itemIds) || !itemIds.length) return;
   const now = Date.now();
@@ -442,6 +460,13 @@ function handleNativePortMessage(response) {
     return;
   }
 
+  if (response && typeof response === 'object') {
+    lastNativePongAt = Date.now();
+    if (typeof response.version === 'string' && response.version) {
+      lastKnownHostVersion = response.version;
+    }
+  }
+
   const reqId = response && response.requestId;
 
   // Real-time queue status updates (exact item count remaining)
@@ -564,6 +589,10 @@ function ensureNativePort() {
     console.warn('[Native] Port disconnected', err);
     stopNativeKeepalive();
     nativePort = null;
+    lastNativePongAt = 0;
+    lastKnownHostVersion = '';
+    invalidateModelCaches();
+    invalidateImageLibraryCaches();
     incomingResponsePackets.clear();
     try {
       if (ext.storage && ext.storage.local) {
@@ -597,6 +626,10 @@ async function restartNativeHost() {
   setExactRemainingItemCount(0);
 
   stopNativeKeepalive();
+  lastNativePongAt = 0;
+  lastKnownHostVersion = '';
+  invalidateModelCaches();
+  invalidateImageLibraryCaches();
   if (nativePort) {
     try {
       nativePort.disconnect();
@@ -1230,7 +1263,7 @@ Promise.all([
 let powerSettings = {
   pauseOnBattery: false,
   pauseBelowThreshold: false,
-  batteryThreshold: 20,
+  batteryThreshold: 0,
   pauseOnVramPressure: false
 };
 
@@ -1344,7 +1377,7 @@ async function isPowerPolicyPaused() {
   if (powerSettings.pauseOnBattery && !power.is_plugged_in) {
     return true;
   }
-  if (powerSettings.pauseBelowThreshold && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) {
+  if (powerSettings.pauseBelowThreshold && powerSettings.batteryThreshold > 0 && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) {
     return true;
   }
   if (powerSettings.pauseOnVramPressure && power.vram_pressure) {
@@ -1872,6 +1905,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'APPLY_NATIVE_UPDATE') {
+    invalidateModelCaches();
     sendToNative({ type: 'applyUpdate', version: 2 }, { timeoutMs: 30000 })
       .then(async (res) => {
         let restarted = false;
@@ -1881,6 +1915,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
             restarted = true;
           } catch (_) {}
         }
+        invalidateModelCaches();
         sendResponse({ ok: true, result: res, restarted });
       })
       .catch((err) => {
@@ -1890,10 +1925,24 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'CHECK_NATIVE_HOST') {
+    if (!message.force && nativePort && lastNativePongAt && (Date.now() - lastNativePongAt) < 10000) {
+      sendResponse({
+        ok: true,
+        connected: true,
+        hostResponse: { ok: true, version: lastKnownHostVersion || undefined, cached: true }
+      });
+      return false;
+    }
     const pingReqId = 'req-ping-' + Date.now();
     sendToNative({ type: 'ping', requestId: pingReqId, version: 2 }, { timeoutMs: 4000 })
       .then((res) => {
         const isConn = Boolean(res && res.ok);
+        if (isConn) {
+          lastNativePongAt = Date.now();
+          if (res && typeof res.version === 'string' && res.version) {
+            lastKnownHostVersion = res.version;
+          }
+        }
         try {
           if (ext.storage && ext.storage.local) {
             ext.storage.local.set({ fvf_last_host_connected: isConn }).catch(() => {});
@@ -1973,6 +2022,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     )
       .then((res) => {
+        invalidateModelCaches();
         sendResponse(res);
       })
       .catch((err) => {
@@ -1992,6 +2042,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       { timeoutMs: 30000 }
     )
       .then((res) => {
+        invalidateModelCaches();
         if (res && res.ok && modelId && modelId.startsWith('bellows_')) {
           const area = ext.storage && (ext.storage.sync || ext.storage.local);
           if (area && area.get && area.set) {
@@ -2014,7 +2065,32 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'LIST_IMAGE_LIBRARIES') {
-    sendToNative({ type: 'listImageLibraries', version: 2 }, { timeoutMs: 10000 })
+    const fetchLibsLive = () => {
+      if (cachedImageLibraries.inflight) return cachedImageLibraries.inflight;
+      cachedImageLibraries.inflight = sendToNative({ type: 'listImageLibraries', version: 2 }, { timeoutMs: 10000 })
+        .then((res) => {
+          if (res && res.ok) {
+            cachedImageLibraries.data = res;
+            cachedImageLibraries.timestamp = Date.now();
+          }
+          return res;
+        })
+        .finally(() => {
+          cachedImageLibraries.inflight = null;
+        });
+      return cachedImageLibraries.inflight;
+    };
+
+    const age = Date.now() - cachedImageLibraries.timestamp;
+    if (!message.force && cachedImageLibraries.data && age < IPC_CACHE_TTL_MS) {
+      if (age > IPC_CACHE_REVALIDATE_MS) {
+        fetchLibsLive().catch(() => {});
+      }
+      sendResponse(cachedImageLibraries.data);
+      return false;
+    }
+
+    fetchLibsLive()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, libraries: [], error: err.message || String(err) }));
     return true;
@@ -2023,6 +2099,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'INSTALL_IMAGE_LIBRARY') {
     const libraryId = message.libraryId;
     clearLibraryReplacementCaches(libraryId);
+    invalidateImageLibraryCaches();
     const tabId = sender && sender.tab ? sender.tab.id : null;
     sendToNative(
       { type: 'installImageLibrary', version: 2, libraryId },
@@ -2046,6 +2123,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     )
       .then((res) => {
         if (res && res.ok) clearLibraryReplacementCaches(libraryId);
+        invalidateImageLibraryCaches();
         sendResponse(res);
       })
       .catch((err) => sendResponse({ ok: false, libraryId, error: err.message || String(err) }));
@@ -2055,8 +2133,12 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'UNINSTALL_IMAGE_LIBRARY') {
     const libraryId = message.libraryId;
     clearLibraryReplacementCaches(libraryId);
+    invalidateImageLibraryCaches();
     sendToNative({ type: 'uninstallImageLibrary', version: 2, libraryId }, { timeoutMs: 15000 })
-      .then((res) => sendResponse(res))
+      .then((res) => {
+        invalidateImageLibraryCaches();
+        sendResponse(res);
+      })
       .catch((err) => sendResponse({ ok: false, libraryId, error: err.message || String(err) }));
     return true;
   }
@@ -2077,6 +2159,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (res && res.library && res.library.id) {
           clearLibraryReplacementCaches(res.library.id);
         }
+        invalidateImageLibraryCaches();
         sendResponse(res);
       })
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
@@ -2223,50 +2306,81 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'GET_ACTIVITY_STATUS') {
-    getSystemPowerStatus().then((power) => {
-      const isPaused = (powerSettings.pauseOnBattery && !power.is_plugged_in) ||
-                       (powerSettings.pauseBelowThreshold && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) ||
-                       (powerSettings.pauseOnVramPressure && Boolean(power.vram_pressure));
-      sendResponse({
-        ok: true,
-        masterEnabled,
-        isLoading: activeClassifyCount > 0,
-        activeCount: activeClassifyCount,
-        isPaused,
-        power
-      });
-    }).catch(() => {
-      sendResponse({ ok: true, masterEnabled, isLoading: activeClassifyCount > 0, activeCount: activeClassifyCount, isPaused: false });
+    const power = cachedPowerStatus;
+    const isPaused = (powerSettings.pauseOnBattery && !power.is_plugged_in) ||
+                     (powerSettings.pauseBelowThreshold && powerSettings.batteryThreshold > 0 && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) ||
+                     (powerSettings.pauseOnVramPressure && Boolean(power.vram_pressure));
+    sendResponse({
+      ok: true,
+      masterEnabled,
+      isLoading: activeClassifyCount > 0,
+      activeCount: activeClassifyCount,
+      isPaused,
+      power
     });
-    return true;
+    if (Date.now() - (cachedPowerStatus.timestamp || 0) >= 5000) {
+      getSystemPowerStatus().catch(() => {});
+    }
+    return false;
   }
 
   if (message && message.type === 'LIST_MODELS') {
-    sendToNative({
-      type: 'listModels',
-      version: 2,
-      checkUpdates: Boolean(message.checkUpdates),
-      forceUpdateCheck: Boolean(message.forceUpdateCheck)
-    })
-      .then((response) => {
-        const rawClassifiers = Array.isArray(response.classifiers) ? response.classifiers : [];
-        const models = rawClassifiers.length
-          ? rawClassifiers.map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
-          : (response.models || response.model_files || []);
-        const timings = (response && response.classifierTimings && typeof response.classifierTimings === 'object')
-          ? response.classifierTimings
-          : null;
-        if (timings && ext.storage && ext.storage.local) {
-          ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
-        }
-        sendResponse({
-          ok: true,
-          models,
-          raw: response,
-          classifierTimings: timings || {},
-          updates: response.updates || null
-        });
+    const checkUpdates = Boolean(message.checkUpdates);
+    const forceUpdateCheck = Boolean(message.forceUpdateCheck);
+    const fetchModelsLive = () => {
+      if (!forceUpdateCheck && cachedListModels.inflight) {
+        return cachedListModels.inflight;
+      }
+      const req = sendToNative({
+        type: 'listModels',
+        version: 2,
+        checkUpdates,
+        forceUpdateCheck
       })
+        .then((response) => {
+          const rawClassifiers = Array.isArray(response.classifiers) ? response.classifiers : [];
+          const models = rawClassifiers.length
+            ? rawClassifiers.map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
+            : (response.models || response.model_files || []);
+          const timings = (response && response.classifierTimings && typeof response.classifierTimings === 'object')
+            ? response.classifierTimings
+            : null;
+          if (timings && ext.storage && ext.storage.local) {
+            ext.storage.local.set({ classifierTimings: timings }).catch(() => {});
+          }
+          const payload = {
+            ok: true,
+            models,
+            raw: response,
+            classifierTimings: timings || {},
+            updates: response.updates || null
+          };
+          cachedListModels.data = payload;
+          cachedListModels.timestamp = Date.now();
+          return payload;
+        })
+        .finally(() => {
+          if (cachedListModels.inflight === req) {
+            cachedListModels.inflight = null;
+          }
+        });
+      if (!forceUpdateCheck) {
+        cachedListModels.inflight = req;
+      }
+      return req;
+    };
+
+    const age = Date.now() - cachedListModels.timestamp;
+    if (!forceUpdateCheck && cachedListModels.data && age < IPC_CACHE_TTL_MS) {
+      if (age > IPC_CACHE_REVALIDATE_MS) {
+        fetchModelsLive().catch(() => {});
+      }
+      sendResponse(cachedListModels.data);
+      return false;
+    }
+
+    fetchModelsLive()
+      .then((payload) => sendResponse(payload))
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
   }
@@ -2433,7 +2547,12 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message && message.type === 'BELLOWS_GET_STATUS') {
     sendToNative({ type: 'bellowsGetStatus', version: 2, jobId: message.jobId }, { timeoutMs: 8000 })
-      .then((res) => sendResponse(res))
+      .then((res) => {
+        if (res && res.status && res.status.state === 'finished') {
+          invalidateModelCaches();
+        }
+        sendResponse(res);
+      })
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }

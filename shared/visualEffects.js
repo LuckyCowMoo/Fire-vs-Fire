@@ -462,8 +462,13 @@
   function computeBorderWidth(el, multiplier = 1) {
     if (!el) return 0;
     if (multiplier === 0) return 0;
-    const w = el.naturalWidth || el.clientWidth || 0;
-    const h = el.naturalHeight || el.clientHeight || 0;
+    let w = el.naturalWidth || el.clientWidth || 0;
+    let h = el.naturalHeight || el.clientHeight || 0;
+    if ((w <= 0 || h <= 0) && typeof el.getBoundingClientRect === 'function') {
+      const r = el.getBoundingClientRect();
+      w = w || r.width || 0;
+      h = h || r.height || 0;
+    }
     const minSide = Math.max(1, Math.min(w, h));
     const base = Math.max(2, Math.min(10, Math.round(minSide * 0.02)));
     return Math.max(0, Math.round(base * multiplier));
@@ -633,6 +638,11 @@
     restoreOriginalSrc(element, true);
     elementReplacementUrls.delete(element);
     element.classList.remove('ai-detected');
+    element.removeAttribute('data-ai-score');
+    if (element.dataset && element.dataset.fvfTitleSet === '1') {
+      element.removeAttribute('title');
+      delete element.dataset.fvfTitleSet;
+    }
     element.style.setProperty('filter', 'blur(0px) saturate(1) brightness(1)', 'important');
     element.style.setProperty('animation', 'none', 'important');
     element.style.setProperty('outline', 'none', 'important');
@@ -853,6 +863,9 @@
       || 'AI generated';
     element.setAttribute('data-ai-score', maxScore);
     element.title = `${badgeLabel} (${(maxScore * 100).toFixed(1)}% confidence)`;
+    if (element.dataset) {
+      element.dataset.fvfTitleSet = '1';
+    }
     element.style.setProperty('pointer-events', 'auto', 'important');
 
     const isHoverActive = Boolean(element.classList && element.classList.contains('fvf-hover-active'));

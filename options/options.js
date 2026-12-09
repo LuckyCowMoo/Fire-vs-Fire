@@ -68,6 +68,7 @@ const altTextOnlyInput = document.getElementById('altTextOnly');
 const ignoreSmallImagesInput = document.getElementById('ignoreSmallImages');
 const investigatorInput = document.getElementById('investigator');
 const minImageDimensionInput = document.getElementById('minImageDimension');
+const minImageDimensionValue = document.getElementById('minImageDimensionValue');
 const classificationDelayInput = document.getElementById('classificationDelay');
 const classificationDelayValue = document.getElementById('classificationDelayValue');
 const imageCaptureQualityInput = document.getElementById('imageCaptureQuality');
@@ -77,7 +78,9 @@ const lazyLoadInput = document.getElementById('lazyLoad');
 const disableUpdateNotificationsInput = document.getElementById('disableUpdateNotifications');
 const cornerDockedBadgeInput = document.getElementById('cornerDockedBadge');
 const enableManualBlurContextMenuInput = document.getElementById('enableManualBlurContextMenu');
+const orangeCategoryHighlightsInput = document.getElementById('orangeCategoryHighlights');
 const minTextLengthInput = document.getElementById('minTextLength');
+const minTextLengthValue = document.getElementById('minTextLengthValue');
 
 const pauseOnBatteryInput = document.getElementById('pauseOnBattery');
 const batteryThresholdSelect = document.getElementById('batteryThreshold');
@@ -109,6 +112,7 @@ let classifyCount = 0;
 let isPowerPaused = false;
 let currentPowerStatus = null;
 let disableUpdateNotifications = false;
+let orangeCategoryHighlights = false;
 let settingsLoaded = false;
 let latestUpdateStatus = null;
 let availableImageLibraries = [];
@@ -261,6 +265,12 @@ function spawnParticles(clientX, clientY, options = {}) {
   if (prefersReducedMotion || !targetLayer) return;
   if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
 
+  const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
+    ? targetLayer.getBoundingClientRect()
+    : { left: 0, top: 0 };
+  const originLeft = Number.isFinite(layerRect.left) ? layerRect.left : 0;
+  const originTop = Number.isFinite(layerRect.top) ? layerRect.top : 0;
+
   const count = options.count ?? 8;
   const sizeScale = particleSizeScale(options.intensity);
   const spread = options.spread ?? 14;
@@ -278,8 +288,8 @@ function spawnParticles(clientX, clientY, options = {}) {
     const motion = fireMotionProfile();
     const color = pickParticleColor(options);
 
-    particle.style.left = `${clientX + offsetX}px`;
-    particle.style.top = `${clientY + offsetY}px`;
+    particle.style.left = `${(clientX - originLeft) + offsetX}px`;
+    particle.style.top = `${(clientY - originTop) + offsetY}px`;
     particle.style.width = `${width}px`;
     particle.style.height = `${height}px`;
     particle.style.background = color;
@@ -297,17 +307,47 @@ function spawnParticles(clientX, clientY, options = {}) {
 }
 
 const shieldTimers = new WeakMap();
+let activeCategoryShieldIndex = -1;
+let activeCategoryShieldUntil = 0;
+
+function getParticleColorsForElement(element) {
+  if (!element) return PARTICLE_COLORS;
+  const checkEl = (el) => {
+    if (!el || !el.style) return '';
+    return (
+      el.style.getPropertyValue('--tile-color').trim() ||
+      el.style.getPropertyValue('--cat-color').trim()
+    );
+  };
+  let color = checkEl(element);
+  if (!color && element.closest) {
+    const scope = element.closest('.category-card, .category-tile, #category-panel');
+    if (scope) {
+      color = checkEl(scope);
+    }
+  }
+  if (!color && categoryPanelEl && categoryPanelEl.contains && categoryPanelEl.contains(element)) {
+    color = checkEl(categoryPanelEl);
+  }
+  if (color) {
+    return [color, color, '#ff6622', '#ffaa44'];
+  }
+  return PARTICLE_COLORS;
+}
 
 function shieldComponentDuringBurst(element, durationMs) {
   if (!element || !element.classList) return;
-  const prev = shieldTimers.get(element);
+  const shieldEl = element.closest ? (element.closest('.category-card') || element) : element;
+  const prev = shieldTimers.get(shieldEl);
   if (prev) clearTimeout(prev);
-  element.classList.add('fvf-particle-shield');
+  shieldEl.classList.add('fvf-particle-shield');
+  const waitMs = Math.max(200, durationMs + 60);
   const tid = setTimeout(() => {
-    shieldTimers.delete(element);
-    element.classList.remove('fvf-particle-shield');
-  }, Math.max(200, durationMs + 60));
-  shieldTimers.set(element, tid);
+    shieldTimers.delete(shieldEl);
+    shieldEl.classList.remove('fvf-particle-shield');
+  }, waitMs);
+  shieldTimers.set(shieldEl, tid);
+  return waitMs;
 }
 
 function spawnParticlesBehindComponent(element, options = {}) {
@@ -319,6 +359,12 @@ function spawnParticlesBehindComponent(element, options = {}) {
     return;
   }
 
+  const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
+    ? targetLayer.getBoundingClientRect()
+    : { left: 0, top: 0 };
+  const originLeft = Number.isFinite(layerRect.left) ? layerRect.left : 0;
+  const originTop = Number.isFinite(layerRect.top) ? layerRect.top : 0;
+
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
   const halfW = Math.max(1, rect.width / 2);
@@ -326,6 +372,8 @@ function spawnParticlesBehindComponent(element, options = {}) {
   const areaScale = Math.sqrt(Math.max(1, rect.width * rect.height));
   const autoCount = Math.min(72, Math.max(8, Math.round((rect.width + rect.height) / 14 + areaScale / 5.5)));
   const count = options.count ?? autoCount;
+  const colors = options.colors ?? getParticleColorsForElement(element);
+  const particleOptions = { ...options, colors };
   const sizeScale = particleSizeScale(options.intensity);
   let maxDurMs = 0;
 
@@ -397,10 +445,10 @@ function spawnParticlesBehindComponent(element, options = {}) {
 
     const width = (2 + Math.random() * 4) * sizeScale;
     const height = width * (1.45 + Math.random() * 1.35);
-    const color = pickParticleColor(options);
+    const color = pickParticleColor(particleOptions);
 
-    particle.style.left = `${px}px`;
-    particle.style.top = `${py}px`;
+    particle.style.left = `${px - originLeft}px`;
+    particle.style.top = `${py - originTop}px`;
     particle.style.width = `${width}px`;
     particle.style.height = `${height}px`;
     particle.style.background = color;
@@ -421,7 +469,11 @@ function spawnParticlesBehindComponent(element, options = {}) {
     });
   }
 
-  shieldComponentDuringBurst(element, maxDurMs);
+  const shieldWait = shieldComponentDuringBurst(element, maxDurMs);
+  if (element.classList && element.classList.contains('category-tile') && element.dataset && element.dataset.catIndex != null) {
+    activeCategoryShieldIndex = parseInt(element.dataset.catIndex, 10);
+    activeCategoryShieldUntil = performance.now() + (shieldWait || 1200);
+  }
 }
 
 function spawnColorParticles(clientX, clientY, rgb, sliderValue = 0) {
@@ -486,11 +538,7 @@ function initInteractionParticles() {
       );
       if (!target) return;
 
-      let colors = PARTICLE_COLORS;
-      const tileColor = target.style.getPropertyValue('--tile-color');
-      if (tileColor) {
-        colors = [tileColor, '#ff6622', '#ffaa44'];
-      }
+      const colors = getParticleColorsForElement(target);
 
       lastBehindClickAt = performance.now();
       spawnParticlesBehindComponent(target, { colors });
@@ -509,7 +557,8 @@ function initInteractionParticles() {
       const thumb = getRangeThumbPosition(input);
       spawnParticles(thumb.x, thumb.y, {
         count: 4,
-        intensity: rangeInputIntensity(input)
+        intensity: rangeInputIntensity(input),
+        colors: getParticleColorsForElement(input)
       });
     },
     true
@@ -518,13 +567,13 @@ function initInteractionParticles() {
   root.addEventListener('change', (event) => {
     const el = event.target;
     if (el instanceof HTMLSelectElement) {
-      spawnParticlesBehindComponent(el);
+      spawnParticlesBehindComponent(el, { colors: getParticleColorsForElement(el) });
       return;
     }
     if (el instanceof HTMLInputElement && el.type === 'checkbox') {
       if ((performance.now() - lastBehindClickAt) < 160) return;
       const hostEl = el.closest('.switch, .appearance-toggle-card') || el;
-      spawnParticlesBehindComponent(hostEl);
+      spawnParticlesBehindComponent(hostEl, { colors: getParticleColorsForElement(hostEl) });
     }
   });
 }
@@ -765,23 +814,50 @@ function updatePowerUI(power) {
 function updateDisplays() {
   classificationDelayValue.textContent = classificationDelayInput.value;
   imageCaptureQualityValue.textContent = parseFloat(imageCaptureQualityInput.value).toFixed(2);
+  if (minImageDimensionInput && minImageDimensionValue) {
+    const px = parseInt(minImageDimensionInput.value, 10);
+    const safePx = Number.isFinite(px) ? px : 80;
+    minImageDimensionValue.textContent = safePx <= 0 ? 'Off' : `${safePx} px`;
+  }
+  if (minTextLengthInput && minTextLengthValue) {
+    const chars = parseInt(minTextLengthInput.value, 10);
+    const safeChars = Number.isFinite(chars) ? chars : 250;
+    minTextLengthValue.textContent = safeChars <= 0 ? 'Off' : `${safeChars} chars`;
+  }
   document.querySelectorAll('input[type="range"].range-accent, input[type="range"]').forEach((slider) => {
-    if (slider.id !== 'classificationDelay' && slider.id !== 'imageCaptureQuality') return;
+    if (
+      slider.id !== 'classificationDelay' &&
+      slider.id !== 'imageCaptureQuality' &&
+      slider.id !== 'minImageDimension' &&
+      slider.id !== 'minTextLength'
+    ) {
+      return;
+    }
     updateSliderBackground(slider);
   });
 }
 
 function updateSliderBackground(slider) {
+  if (!slider || (slider.classList && slider.classList.contains('color-channel-slider'))) return;
   const min = parseFloat(slider.min) || 0;
   const max = parseFloat(slider.max) || 100;
   const value = parseFloat(slider.value) || 0;
-  const percent = ((value - min) / (max - min)) * 100;
-  if (!cachedSliderFill || !cachedSliderTrack) {
-    const root = getComputedStyle(document.documentElement);
-    cachedSliderFill = root.getPropertyValue('--slider-fill').trim() || '#ff4400';
-    cachedSliderTrack = root.getPropertyValue('--slider-track').trim() || '#260a00';
-  }
-  slider.style.background = `linear-gradient(to right, ${cachedSliderFill} 0%, ${cachedSliderFill} ${percent}%, ${cachedSliderTrack} ${percent}%, ${cachedSliderTrack} 100%)`;
+  const percent = ((value - min) / Math.max(1e-6, max - min)) * 100;
+  slider.style.background = `linear-gradient(to right, var(--slider-fill, #ff4400) 0%, var(--slider-fill, #ff4400) ${percent}%, var(--slider-track, #260a00) ${percent}%, var(--slider-track, #260a00) 100%)`;
+}
+
+function applyCategoryPanelThemeColor(color) {
+  if (!categoryPanelEl || !color) return;
+  const effectiveColor = orangeCategoryHighlights ? '#ff4400' : color;
+  categoryPanelEl.style.setProperty('--cat-color', effectiveColor);
+  categoryPanelEl.style.setProperty('--accent', effectiveColor);
+  categoryPanelEl.style.setProperty('--accent-hover', effectiveColor);
+  categoryPanelEl.style.setProperty('--accent-soft', `color-mix(in srgb, ${effectiveColor} 18%, transparent)`);
+  categoryPanelEl.style.setProperty('--slider-fill', effectiveColor);
+  categoryPanelEl.style.setProperty('--slider-track', `color-mix(in srgb, ${effectiveColor} 22%, #0c0908)`);
+  categoryPanelEl.querySelectorAll('input[type="range"]:not(.color-channel-slider)').forEach((sl) => {
+    updateSliderBackground(sl);
+  });
 }
 
 function getEnsembleAccentColor(ensemble) {
@@ -1485,9 +1561,15 @@ function renderCategoryStrip(classifierNamesById) {
     const tile = document.createElement('button');
     tile.type = 'button';
     tile.className = `category-tile ${isSelected ? 'selected' : ''} ${!isEnabled ? 'disabled-cat' : ''}`;
+    tile.dataset.catIndex = String(index);
     tile.setAttribute('role', 'tab');
     tile.setAttribute('aria-selected', isSelected ? 'true' : 'false');
     tile.style.setProperty('--tile-color', color);
+
+    const remainingShield = activeCategoryShieldUntil - performance.now();
+    if (remainingShield > 40 && index === activeCategoryShieldIndex) {
+      shieldComponentDuringBurst(card, remainingShield);
+    }
 
     const nameEl = document.createElement('span');
     nameEl.className = 'tile-name';
@@ -1999,6 +2081,7 @@ function renderCategoryPanel(index, classifierNamesById) {
     return;
   }
 
+  applyCategoryPanelThemeColor(getEnsembleAccentColor(ensemble));
   categoryPanelEl.innerHTML = '';
 
   const preview = createLivePreview(ensemble);
@@ -2293,7 +2376,7 @@ function renderCategoryPanel(index, classifierNamesById) {
   appearanceTogglesRow.appendChild(
     createCompactAppearanceToggle(
       'Finished flash',
-      'Subtle green flash when classification finishes and content is not blocked',
+      'Subtle category-colored flash when classification finishes and content is not blocked',
       Boolean(ensemble.safeFlash),
       (val) => {
         ensemble.safeFlash = Boolean(val);
@@ -2306,6 +2389,7 @@ function renderCategoryPanel(index, classifierNamesById) {
   const onPreviewUpdate = () => preview.refresh();
   const onColorChange = (updater) => (value) => {
     updater(value);
+    applyCategoryPanelThemeColor(getEnsembleAccentColor(ensemble));
     scheduleSaveEnsembles();
     preview.refresh();
     renderCategoryStrip(classifierNamesById);
@@ -2824,7 +2908,10 @@ function writeUiSnapshotCache() {
       altTextOnly: Boolean(altTextOnlyInput?.checked),
       ignoreSmallImages: Boolean(ignoreSmallImagesInput?.checked),
       investigator: Boolean(investigatorInput?.checked),
-      minImageDimension: parseInt(minImageDimensionInput?.value || '80', 10) || 80,
+      minImageDimension: (() => {
+        const parsed = parseInt(minImageDimensionInput?.value ?? '80', 10);
+        return Number.isFinite(parsed) ? Math.max(0, Math.min(500, parsed)) : 80;
+      })(),
       pauseOnBattery: Boolean(pauseOnBatteryInput?.checked),
       pauseBelowThreshold: (parseInt(batteryThresholdSelect?.value || '0', 10) || 0) > 0,
       batteryThreshold: String(batteryThresholdSelect?.value || '0'),
@@ -2836,7 +2923,11 @@ function writeUiSnapshotCache() {
       disableUpdateNotifications: Boolean(disableUpdateNotifications),
       cornerDockedBadge: cornerDockedBadgeInput ? Boolean(cornerDockedBadgeInput.checked) : true,
       enableManualBlurContextMenu: Boolean(enableManualBlurContextMenuInput?.checked),
-      minTextLength: parseInt(minTextLengthInput?.value || '250', 10) || 250,
+      orangeCategoryHighlights: Boolean(orangeCategoryHighlightsInput?.checked),
+      minTextLength: (() => {
+        const parsed = parseInt(minTextLengthInput?.value ?? '250', 10);
+        return Number.isFinite(parsed) ? Math.max(0, Math.min(500, parsed)) : 250;
+      })(),
       ensembleConfigsV2: ensembleConfigs,
       classifierTimings,
       availableClassifiers,
@@ -2895,8 +2986,8 @@ function applySettingsToUI(res, { render = true } = {}) {
     }
   }
   if (minImageDimensionInput) {
-    if (typeof res.minImageDimension === 'number') {
-      minImageDimensionInput.value = res.minImageDimension;
+    if (typeof res.minImageDimension === 'number' && Number.isFinite(res.minImageDimension)) {
+      minImageDimensionInput.value = Math.max(0, Math.min(500, res.minImageDimension));
     }
     if (ignoreSmallImagesInput) {
       minImageDimensionInput.disabled = !ignoreSmallImagesInput.checked;
@@ -2942,7 +3033,15 @@ function applySettingsToUI(res, { render = true } = {}) {
   if (enableManualBlurContextMenuInput) {
     enableManualBlurContextMenuInput.checked = Boolean(res.enableManualBlurContextMenu);
   }
-  if (typeof res.minTextLength === 'number') minTextLengthInput.value = res.minTextLength;
+  if (typeof res.orangeCategoryHighlights === 'boolean') {
+    orangeCategoryHighlights = res.orangeCategoryHighlights;
+  }
+  if (orangeCategoryHighlightsInput) {
+    orangeCategoryHighlightsInput.checked = Boolean(orangeCategoryHighlights);
+  }
+  if (typeof res.minTextLength === 'number' && Number.isFinite(res.minTextLength)) {
+    minTextLengthInput.value = Math.max(0, Math.min(500, res.minTextLength));
+  }
 
   if (Array.isArray(res.availableClassifiers) && res.availableClassifiers.length) {
     availableClassifiers = res.availableClassifiers;
@@ -3008,6 +3107,7 @@ async function load() {
       'disableUpdateNotifications',
       'cornerDockedBadge',
       'enableManualBlurContextMenu',
+      'orangeCategoryHighlights',
       'minTextLength',
       'classifierTimings',
       'ensembleConfigsV2'
@@ -3142,9 +3242,12 @@ if (investigatorInput) {
 }
 
 if (minImageDimensionInput) {
+  minImageDimensionInput.addEventListener('input', updateDisplays);
   minImageDimensionInput.addEventListener('change', async () => {
-    const value = Math.max(16, Math.min(512, parseInt(minImageDimensionInput.value, 10) || 80));
+    const parsed = parseInt(minImageDimensionInput.value, 10);
+    const value = Number.isFinite(parsed) ? Math.max(0, Math.min(500, parsed)) : 80;
     minImageDimensionInput.value = value;
+    updateDisplays();
     await saveSetting('minImageDimension', value);
   });
 }
@@ -3210,11 +3313,25 @@ if (enableManualBlurContextMenuInput) {
   });
 }
 
-minTextLengthInput.addEventListener('change', async () => {
-  const value = Math.max(50, Math.min(2000, parseInt(minTextLengthInput.value, 10) || 250));
-  minTextLengthInput.value = value;
-  await saveSetting('minTextLength', value);
-});
+if (orangeCategoryHighlightsInput) {
+  orangeCategoryHighlightsInput.addEventListener('change', async () => {
+    orangeCategoryHighlights = Boolean(orangeCategoryHighlightsInput.checked);
+    await saveSetting('orangeCategoryHighlights', orangeCategoryHighlights);
+    writeUiSnapshotCache();
+    renderEnsembles();
+  });
+}
+
+if (minTextLengthInput) {
+  minTextLengthInput.addEventListener('input', updateDisplays);
+  minTextLengthInput.addEventListener('change', async () => {
+    const parsed = parseInt(minTextLengthInput.value, 10);
+    const value = Number.isFinite(parsed) ? Math.max(0, Math.min(500, parsed)) : 250;
+    minTextLengthInput.value = value;
+    updateDisplays();
+    await saveSetting('minTextLength', value);
+  });
+}
 
 initCollapsibleAnimations();
 initInteractionParticles();

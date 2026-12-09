@@ -737,6 +737,13 @@ function handlePointerMoveHover(x, y, target) {
     clearVisualHover();
     currentHoverEl = visualEl;
     if (currentHoverEl && hasResultsForElement(currentHoverEl)) {
+      if (currentHoverEl.dataset && currentHoverEl.dataset.fvfStyledOffscreen === '1') {
+        delete currentHoverEl.dataset.fvfStyledOffscreen;
+        const hoveredId = elementToItemId.get(currentHoverEl);
+        if (hoveredId) {
+          applyStylesForItem(hoveredId, { skipDomFallback: true });
+        }
+      }
       currentHoverEl.classList.add('fvf-hover-active');
       if (currentHoverEl.dataset.aiImageStyle) {
         VE.applyImageInteractionState(currentHoverEl, 'hover', settings);
@@ -1202,13 +1209,88 @@ function clearPendingDefaultFlagsIfUnclassified(itemId, modality) {
   });
 }
 
-function triggerSafeFlash(element, modality) {
+function parseHexColorRgb(colorStr) {
+  if (typeof colorStr !== 'string') return { r: 255, g: 0, b: 100 };
+  const s = colorStr.trim();
+  const rgbMatch = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgbMatch) {
+    return {
+      r: Math.max(0, Math.min(255, parseInt(rgbMatch[1], 10))),
+      g: Math.max(0, Math.min(255, parseInt(rgbMatch[2], 10))),
+      b: Math.max(0, Math.min(255, parseInt(rgbMatch[3], 10)))
+    };
+  }
+  const hex = s.replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+    return {
+      r: parseInt(hex.slice(0, 2), 16),
+      g: parseInt(hex.slice(2, 4), 16),
+      b: parseInt(hex.slice(4, 6), 16)
+    };
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+    return {
+      r: parseInt(hex[0] + hex[0], 16),
+      g: parseInt(hex[1] + hex[1], 16),
+      b: parseInt(hex[2] + hex[2], 16)
+    };
+  }
+  return { r: 255, g: 0, b: 100 };
+}
+
+function rgbToHueRotateDeg(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  if (d < 0.04) return { hueDeg: 0, hasChroma: false };
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / d) % 6;
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  let deg = Math.round(h * 60);
+  if (deg < 0) deg += 360;
+  // sepia() baseline rests around ~38 deg yellow-brown
+  return { hueDeg: deg - 38, hasChroma: true };
+}
+
+function resolveSafeFlashColor(cfg, modality) {
+  if (!cfg || !cfg.styles) return '#ff0064';
+  if (modality === 'image' || modality === 'video') {
+    return cfg.styles.image?.borderColor || cfg.styles.video?.borderColor || '#ff0064';
+  }
+  if (modality === 'text') {
+    return (
+      cfg.styles.text?.strikethroughColor ||
+      cfg.styles.text?.underlineColor ||
+      cfg.styles.text?.highlightColor ||
+      '#ff0064'
+    );
+  }
+  return '#ff0064';
+}
+
+function triggerSafeFlash(element, modality, flashColor = '#ff0064') {
   if (!element || !element.classList) return;
   const flashClass = modality === 'image' ? 'fvf-safe-flash' : 'fvf-safe-flash-text';
   if (modality === 'image') {
     element.style.removeProperty('animation');
     element.style.removeProperty('box-shadow');
     element.style.removeProperty('filter');
+    element.style.removeProperty('outline');
+    element.style.removeProperty('outline-offset');
+  }
+  const { r, g, b } = parseHexColorRgb(flashColor);
+  const { hueDeg, hasChroma } = rgbToHueRotateDeg(r, g, b);
+  if (element.style && element.style.setProperty) {
+    element.style.setProperty('--fvf-flash-border', `rgba(${r}, ${g}, ${b}, 0.55)`);
+    element.style.setProperty('--fvf-flash-glow', `rgba(${r}, ${g}, ${b}, 0.36)`);
+    element.style.setProperty('--fvf-flash-bg', `rgba(${r}, ${g}, ${b}, 0.24)`);
+    element.style.setProperty('--fvf-flash-sepia', hasChroma ? '0.32' : '0');
+    element.style.setProperty('--fvf-flash-sat', hasChroma ? '1.45' : '1');
+    element.style.setProperty('--fvf-flash-hue', `${hueDeg}deg`);
   }
   element.classList.remove(flashClass);
   void element.offsetWidth;
@@ -1216,6 +1298,14 @@ function triggerSafeFlash(element, modality) {
   setTimeout(() => {
     if (element.isConnected) {
       element.classList.remove(flashClass);
+      if (element.style && element.style.removeProperty) {
+        element.style.removeProperty('--fvf-flash-border');
+        element.style.removeProperty('--fvf-flash-glow');
+        element.style.removeProperty('--fvf-flash-bg');
+        element.style.removeProperty('--fvf-flash-sepia');
+        element.style.removeProperty('--fvf-flash-sat');
+        element.style.removeProperty('--fvf-flash-hue');
+      }
     }
   }, 700);
 }
@@ -1796,7 +1886,7 @@ function initIntersectionObserver() {
       if (!entry.isIntersecting) return;
       const el = entry.target;
       if (el.tagName && el.tagName.toLowerCase() === 'img') {
-        // Case 1: Image was already queued offscreen (P2) and just scrolled into view -> boost to P1!
+        // Case 1: Image was already queued/classified offscreen (P2) and just scrolled into view -> boost or re-apply visuals!
         if (processedImages.has(el)) {
           const trackedId = elementToItemId.get(el) || el.src;
           if (!reassertReplacementIfOverwritten(el) && trackedId) {
@@ -1804,6 +1894,17 @@ function initIntersectionObserver() {
               boostItemIds.push(trackedId);
             } else {
               boostReplacementQueueItem(trackedId);
+              if (
+                el.dataset?.fvfStyledOffscreen === '1' ||
+                (hasResultsForElement(el) && !el.classList.contains('ai-detected'))
+              ) {
+                if (el.dataset) delete el.dataset.fvfStyledOffscreen;
+                requestAnimationFrame(() => {
+                  if (el.isConnected) {
+                    applyStylesForItem(trackedId, { skipDomFallback: true });
+                  }
+                });
+              }
             }
           }
           unobserveImage(el);
@@ -1848,7 +1949,7 @@ function initIntersectionObserver() {
 
 function getMinTextLength() {
   const value = Number(settings.minTextLength);
-  return Number.isFinite(value) && value >= 50 ? value : 250;
+  return Number.isFinite(value) && value >= 0 ? value : 250;
 }
 
 function getEligibleTextForElement(el) {
@@ -1862,7 +1963,7 @@ function getEligibleTextForElement(el) {
 
 function getMinImageDimension() {
   const value = Number(settings.minImageDimension);
-  return Number.isFinite(value) && value >= 16 ? value : 80;
+  return Number.isFinite(value) && value >= 0 ? value : 80;
 }
 
 function parseExplicitCssPixels(raw) {
@@ -1919,6 +2020,7 @@ function isYoutubeVideoThumbnailElement(el) {
 function isPhysicallySmallImage(el, nw, nh) {
   if (!settings.ignoreSmallImages) return false;
   const minDim = getMinImageDimension();
+  if (minDim <= 0) return false;
   const shortSideFloor = Math.min(54, Math.round(minDim * 0.6));
 
   // Rectangular/widescreen thumbnails (e.g. 16:9 YouTube sidebar 168x94) are valid if longer side >= minDim and shorter side >= floor
@@ -2754,11 +2856,14 @@ function applyStylesForItem(itemId, options = {}) {
   });
 
   const allCategoriesDone = enabledForModality.length > 0 && enabledForModality.every((cfg) => Boolean(resultsMap[cfg.id]));
-  const wantsSafeFlash =
+  const flashCategory =
     allCategoriesDone &&
     !matched.length &&
-    enabledForModality.some((cfg) => cfg.safeFlash === true) &&
-    !safeFlashedItemIds.has(itemId);
+    !safeFlashedItemIds.has(itemId)
+      ? enabledForModality.find((cfg) => cfg.safeFlash === true) || null
+      : null;
+  const wantsSafeFlash = Boolean(flashCategory);
+  const flashColor = flashCategory ? resolveSafeFlashColor(flashCategory, modality) : '#ff0064';
 
   if (wantsSafeFlash) {
     safeFlashedItemIds.add(itemId);
@@ -2782,7 +2887,7 @@ function applyStylesForItem(itemId, options = {}) {
         if (element.dataset) delete element.dataset.fvfPendingDefault;
         VE.clearImageStyles(element);
         if (wantsSafeFlash) {
-          triggerSafeFlash(element, 'image');
+          triggerSafeFlash(element, 'image', flashColor);
         }
         updateHoverHandlerAttachment();
         return;
@@ -2798,6 +2903,18 @@ function applyStylesForItem(itemId, options = {}) {
       }
       VE.applyImageMatchedStyles(element, matched, settings, { replacementDataUrl: cachedRepUrl });
       if (!wasDetected) aiDetectedImageCount += 1;
+      const box = typeof element.getBoundingClientRect === 'function' ? element.getBoundingClientRect() : null;
+      const styledOffscreen = !box || box.width <= 0 || box.height <= 0 || !isElementInViewport(element);
+      if (element.dataset) {
+        if (styledOffscreen) {
+          element.dataset.fvfStyledOffscreen = '1';
+        } else {
+          delete element.dataset.fvfStyledOffscreen;
+        }
+      }
+      if (styledOffscreen) {
+        observeImage(element);
+      }
       updateHoverHandlerAttachment();
     });
     return;
@@ -2809,7 +2926,7 @@ function applyStylesForItem(itemId, options = {}) {
         if (element.dataset) delete element.dataset.fvfPendingDefault;
         VE.clearTextStyles(element);
         if (wantsSafeFlash) {
-          triggerSafeFlash(element, 'text');
+          triggerSafeFlash(element, 'text', flashColor);
         }
         return;
       }
@@ -2880,8 +2997,12 @@ function applyResultChunk(response) {
         hoverPrioritySentId = null;
       }
 
-      // Unobserve once classified
-      getElementsForItem(result.id).forEach((el) => unobserveImage(el));
+      // Unobserve once classified, unless flagged while offscreen so visuals re-sync on viewport entry
+      getElementsForItem(result.id).forEach((el) => {
+        if (!el || !el.dataset || el.dataset.fvfStyledOffscreen !== '1') {
+          unobserveImage(el);
+        }
+      });
     }
 
     if (response.replacementIncoming && response.replacementLibraryId && entry.modality === 'image') {
@@ -2891,6 +3012,13 @@ function applyResultChunk(response) {
     const elements = getElementsForItem(result.id);
     if (elements.some((el) => el && el.isConnected) || result.modality === 'image') {
       applyStylesForItem(result.id);
+      if (allFinishedForMod && entry.modality === 'image') {
+        getElementsForItem(result.id).forEach((el) => {
+          if (el && el.dataset && el.dataset.fvfStyledOffscreen === '1') {
+            observeImage(el);
+          }
+        });
+      }
     }
   });
 
@@ -3059,10 +3187,10 @@ async function loadSettings() {
     if (res && typeof res.lazyLoad === 'boolean') settings.lazyLoad = res.lazyLoad;
     if (res && typeof res.cornerDockedBadge === 'boolean') settings.cornerDockedBadge = res.cornerDockedBadge;
     if (res && typeof res.minTextLength === 'number' && Number.isFinite(res.minTextLength)) {
-      settings.minTextLength = Math.max(50, Math.min(2000, res.minTextLength));
+      settings.minTextLength = Math.max(0, Math.min(2000, res.minTextLength));
     }
     if (res && typeof res.minImageDimension === 'number' && Number.isFinite(res.minImageDimension)) {
-      settings.minImageDimension = Math.max(16, Math.min(512, res.minImageDimension));
+      settings.minImageDimension = Math.max(0, Math.min(512, res.minImageDimension));
     }
     if (res && Array.isArray(res.ensembleConfigsV2)) settings.ensembles = res.ensembleConfigsV2;
     settingsLoaded = true;

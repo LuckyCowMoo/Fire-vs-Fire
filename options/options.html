@@ -180,26 +180,32 @@
           </p>
 
           <label class="field">
-            <span class="field-label">Minimum image size (px)</span>
+            <span class="field-label">
+              Minimum image size
+              <span class="field-value-inline" id="minImageDimensionValue">80 px</span>
+            </span>
             <input
-              type="number"
-              class="input-number"
+              type="range"
+              class="range-accent"
               id="minImageDimension"
-              min="16"
-              max="512"
-              step="8"
+              min="0"
+              max="500"
+              step="10"
               value="80"
             />
           </label>
 
           <label class="field">
-            <span class="field-label">Minimum text length (characters)</span>
+            <span class="field-label">
+              Minimum text length
+              <span class="field-value-inline" id="minTextLengthValue">250 chars</span>
+            </span>
             <input
-              type="number"
-              class="input-number"
+              type="range"
+              class="range-accent"
               id="minTextLength"
-              min="50"
-              max="2000"
+              min="0"
+              max="500"
               step="10"
               value="250"
             />
@@ -377,6 +383,16 @@
             <span class="toggle-row-text">Enable right-click &ldquo;Blur this image&rdquo;</span>
             <span class="switch">
               <input type="checkbox" id="enableManualBlurContextMenu" />
+              <span class="capsule-track" aria-hidden="true">
+                <span class="capsule-thumb"><span class="capsule-dots"><i></i><i></i><i></i></span></span>
+              </span>
+            </span>
+          </label>
+
+          <label class="toggle-row">
+            <span class="toggle-row-text">Orange highlights in categories</span>
+            <span class="switch">
+              <input type="checkbox" id="orangeCategoryHighlights" />
               <span class="capsule-track" aria-hidden="true">
                 <span class="capsule-thumb"><span class="capsule-dots"><i></i><i></i><i></i></span></span>
               </span>

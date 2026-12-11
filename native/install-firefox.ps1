@@ -13,6 +13,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function Write-FvfStage {
+  param(
+    [int]$Percent,
+    [string]$Label,
+    [int]$NextPercent = -1
+  )
+  if ($env:FVF_GUI_MODE -eq '1') {
+    Write-Output ("[::FVF_STAGE::]{0}|{1}|{2}" -f $Percent, $NextPercent, $Label)
+  }
+}
+
 function Test-PythonExecutable {
   param(
     [string]$Candidate,
@@ -82,6 +93,7 @@ function Install-PortablePython311 {
   $ErrorActionPreference = 'Continue'
   try {
     $pyVerInstall = if ($isArm64) { '3.12' } else { '3.11' }
+    Write-FvfStage -Percent 18 -NextPercent 26 -Label "Downloading standalone Python $pyVerInstall..."
     & $uvExe python install $pyVerInstall --install-dir $pyInstallDir --no-progress
     $uvExit = $LASTEXITCODE
   } finally {
@@ -337,6 +349,7 @@ function Ensure-VcRedist {
         return $true
     }
 
+    Write-FvfStage -Percent 9 -NextPercent 14 -Label 'Installing Microsoft Visual C++ Runtime...'
     Write-Host ("Microsoft Visual C++ Redistributable missing ({0}). Installing..." -f ($missing -join ', ')) -ForegroundColor Yellow
 
     $isArm64 = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64')
@@ -395,9 +408,12 @@ if (!(Test-Path $echoHostPath)) { throw "Host script not found: $echoHostPath" }
 if (!(Test-Path $runHostPath)) { throw "Host runner not found: $runHostPath" }
 if (!(Test-Path $requirementsPath)) { throw "Requirements file not found: $requirementsPath" }
 
+Write-FvfStage -Percent 4 -NextPercent 8 -Label 'Checking system requirements...'
 [void](Ensure-VcRedist)
 $isHostArm64 = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64')
+Write-FvfStage -Percent 14 -NextPercent 26 -Label 'Checking Python runtime...'
 $pythonExe = Resolve-PythonPath -ExplicitPath $PythonPath -RepoRoot $repoRoot
+Write-FvfStage -Percent 26 -NextPercent 32 -Label 'Preparing isolated environment...'
 $venvPython = Ensure-Venv -BasePython $pythonExe -VenvPath $venvRoot -RequireArm64:$isHostArm64
 $resolvedExtensionId = Resolve-ExtensionId -ManifestPath $extensionManifestPath -ExplicitId $ExtensionId -NativeManifestPath $manifestPath
 if (-not $resolvedExtensionId) {
@@ -409,8 +425,10 @@ Write-Host "Host script: $echoHostPath"
 Write-Host "Manifest: $manifestPath"
 
 # Hardware-aware accelerator detection (NVIDIA CUDA vs Snapdragon X Elite NPU/DirectML)
+Write-FvfStage -Percent 32 -NextPercent 36 -Label 'Updating package installer...'
 Write-Host "`n=== Checking GPU / NPU hardware & installing Python dependencies ==="
 & $venvPython -m pip install --upgrade pip
+Write-FvfStage -Percent 36 -NextPercent 40 -Label 'Detecting GPU and AI acceleration hardware...'
 
 $hasNvidia = $false
 $hasSnapdragon = $false
@@ -449,13 +467,16 @@ try {
   if ($hasNvidia) {
     $cudaAvailable = & $venvPython -c "import torch; print(torch.cuda.is_available())" 2>$null
     if ($cudaAvailable -ne 'True') {
+      Write-FvfStage -Percent 40 -NextPercent 68 -Label 'Installing NVIDIA GPU acceleration engine...'
       Write-Host "Detected NVIDIA GPU ($($gpus -join ', ')). Installing CUDA-enabled PyTorch (cu128)..." -ForegroundColor Cyan
       & $venvPython -m pip install --force-reinstall --default-timeout=1000 torch torchvision --index-url https://download.pytorch.org/whl/cu128
     } else {
+      Write-FvfStage -Percent 66 -NextPercent 70 -Label 'Verifying NVIDIA GPU acceleration...'
       Write-Host "NVIDIA CUDA PyTorch already active." -ForegroundColor Green
     }
     $ortCudaAvailable = & $venvPython -c "import os, pathlib, torch, onnxruntime as ort; lib=pathlib.Path(torch.__file__).parent/'lib'; os.add_dll_directory(str(lib)) if lib.is_dir() and hasattr(os,'add_dll_directory') else None; print('CUDAExecutionProvider' in ort.get_available_providers())" 2>$null
     if ($ortCudaAvailable -ne 'True') {
+      Write-FvfStage -Percent 68 -NextPercent 76 -Label 'Configuring ONNX GPU runtime...'
       Write-Host "Installing ONNX Runtime GPU (CUDAExecutionProvider) for NVIDIA GPU..." -ForegroundColor Cyan
       & $venvPython -m pip uninstall -y onnxruntime 2>$null | Out-Null
       & $venvPython -m pip install --upgrade --default-timeout=1000 onnxruntime-gpu
@@ -465,6 +486,7 @@ try {
   } elseif ($isHostArm64) {
     $npuTitle = if ($npus -and $npus.Count -gt 0) { ($npus -join ', ') } else { "Qualcomm Hexagon NPU (45 TOPS Neural Processing Engine)" }
     $gpuTitle = if ($gpus) { ($gpus -join ', ') } else { "Qualcomm Adreno GPU" }
+    Write-FvfStage -Percent 40 -NextPercent 92 -Label 'Installing Snapdragon ARM64 & NPU runtime...'
     Write-Host "`n============================================================" -ForegroundColor Green
     Write-Host "  [HARDWARE DETECTED] Qualcomm Snapdragon Windows ARM64" -ForegroundColor Green
     Write-Host "============================================================" -ForegroundColor Green
@@ -494,6 +516,7 @@ try {
   } elseif ($hasSnapdragon) {
     $npuTitle = if ($npus -and $npus.Count -gt 0) { ($npus -join ', ') } else { "Qualcomm Hexagon NPU (45 TOPS Neural Processing Engine)" }
     $gpuTitle = if ($gpus) { ($gpus -join ', ') } else { "Qualcomm Adreno GPU" }
+    Write-FvfStage -Percent 40 -NextPercent 58 -Label 'Configuring Snapdragon DirectML acceleration...'
     Write-Host "`n============================================================" -ForegroundColor Green
     Write-Host "  [HARDWARE DETECTED] Qualcomm Snapdragon X Elite Platform" -ForegroundColor Green
     Write-Host "============================================================" -ForegroundColor Green
@@ -504,9 +527,11 @@ try {
     & $venvPython -m pip install --default-timeout=1000 onnxruntime-directml
     Write-Host "DirectML hardware acceleration configured for Snapdragon GPU and NPU." -ForegroundColor Green
   } elseif ($npus) {
+    Write-FvfStage -Percent 40 -NextPercent 58 -Label 'Configuring NPU & GPU acceleration...'
     Write-Host "Detected NPU ($($npus -join ', ')) and GPU ($($gpus -join ', ')). Ensuring DirectML is available..." -ForegroundColor Cyan
     & $venvPython -m pip install --default-timeout=1000 onnxruntime-directml 2>$null
   } else {
+    Write-FvfStage -Percent 40 -NextPercent 58 -Label 'Configuring hardware acceleration...'
     Write-Host "Non-NVIDIA GPU/NPU detected ($($gpus -join ', ')). Ensuring ONNX Runtime DirectML is available..." -ForegroundColor Cyan
     & $venvPython -m pip install --default-timeout=1000 onnxruntime-directml 2>$null
   }
@@ -516,6 +541,8 @@ try {
 
 # Filter out hardware-specific wheels already handled above so CPU packages from PyPI cannot overwrite CUDA/DirectML builds
 if (-not $isHostArm64) {
+$reqStartPct = if ($hasNvidia) { 76 } else { 58 }
+Write-FvfStage -Percent $reqStartPct -NextPercent 93 -Label 'Installing AI runtime packages...'
 Write-Host "Installing remaining dependencies from: $requirementsPath"
 $effectiveReqPath = $requirementsPath
 $tempReqPath = Join-Path $env:TEMP ("fvf_reqs_" + $PID + ".txt")
@@ -547,6 +574,7 @@ try {
 
 # Write a parenthesis-safe launcher shim in %LOCALAPPDATA%\FireVsFire\run_host.bat
 # so browser Native Messaging works even if the user extracted into a folder like FireVsFire-NativeHost(1)
+Write-FvfStage -Percent 93 -NextPercent 100 -Label 'Connecting Fire vs Fire to your browsers...'
 $shimDir = Join-Path $env:LOCALAPPDATA 'FireVsFire'
 if (!(Test-Path $shimDir)) {
   New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
@@ -643,3 +671,4 @@ foreach ($entry in $chromiumRegKeys) {
 
 Write-Host "Done. Registered native messaging bridge for Firefox, Chrome, Edge, Brave, Opera, and Vivaldi."
 Write-Host "Restart your browser, load the extension, and return to the onboarding tab."
+Write-FvfStage -Percent 100 -NextPercent 100 -Label 'Installation complete!'

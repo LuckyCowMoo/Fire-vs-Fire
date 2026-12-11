@@ -13,6 +13,13 @@ HOST_NAME="com.aidetector.classifier"
 SHIM_DIR="$HOME/Library/Application Support/FireVsFire"
 SHIM_PATH="$SHIM_DIR/run_host.sh"
 
+emit_stage() {
+  if [ "${FVF_GUI_MODE:-0}" = "1" ]; then
+    printf '[::FVF_STAGE::]%s|%s|%s\n' "$1" "$2" "$3"
+  fi
+}
+
+emit_stage 5 12 "Checking macOS architecture and Python..."
 echo "Architecture: macOS ($ARCH)"
 
 # Ensure Homebrew paths are in PATH even when launched from Finder without login shell profile.
@@ -114,6 +121,7 @@ install_portable_python_311() {
     local uv_tar
     uv_tar="$(mktemp /tmp/fvf_uv.XXXXXX.tar.gz)"
     local uv_url="https://github.com/astral-sh/uv/releases/latest/download/uv-${uv_target}.tar.gz"
+    emit_stage 12 22 "Downloading standalone Python runtime..."
     echo "Python 3.10+ not found. Auto-downloading standalone Python 3.11 ($uv_target)..."
     if ! curl -fsSL "$uv_url" -o "$uv_tar"; then
       rm -f "$uv_tar"
@@ -160,12 +168,14 @@ echo "Using Python $PYTHON_VER at: $PYTHON_BIN"
 # Install OpenMP runtime (needed by LightGBM Mimir classifier) if Homebrew is available.
 if command -v brew >/dev/null 2>&1; then
   if ! brew list libomp >/dev/null 2>&1; then
+    emit_stage 22 28 "Installing OpenMP acceleration runtime..."
     echo "Installing OpenMP runtime (libomp) via Homebrew for LightGBM..."
     brew install libomp || echo "[Warning] Could not install libomp via brew; LightGBM models may require 'brew install libomp'."
   fi
 fi
 
 # Create or validate virtual environment.
+emit_stage 28 38 "Preparing isolated Python environment..."
 RECREATE_VENV=0
 if [ ! -x "$VENV_DIR/bin/python" ]; then
   RECREATE_VENV=1
@@ -184,6 +194,7 @@ echo "Upgrading pip and packaging tools..."
 "$VENV_PY" -m pip install --upgrade pip setuptools wheel
 
 if [ "$ARCH" = "x86_64" ]; then
+  emit_stage 38 90 "Installing AI and hardware acceleration packages..."
   echo "Installing Intel Mac (x86_64) dependencies..."
   if [ "$PYTHON_MINOR" -le 12 ] 2>/dev/null; then
     if ! "$VENV_PY" -m pip install \
@@ -233,15 +244,18 @@ if [ "$ARCH" = "x86_64" ]; then
       "onnx>=1.16.0"
   fi
 else
+  emit_stage 38 90 "Installing Apple Silicon AI & GPU acceleration..."
   echo "Installing Apple Silicon ($ARCH) dependencies (PyTorch MPS + ONNX CoreML/CPU)..."
   "$VENV_PY" -m pip install -r "$REPO_ROOT/requirements.txt"
 fi
 
 # Verify core imports.
+emit_stage 91 95 "Verifying AI runtime..."
 "$VENV_PY" -c "import PIL, numpy; print('Verified Python environment:', numpy.__version__)"
 "$VENV_PY" -c "import onnxruntime as ort; print('ONNX Runtime providers:', ort.get_available_providers())" || true
 
 # Write space-safe native host launcher shim and browser manifests via Python.
+emit_stage 95 100 "Connecting Fire vs Fire to your browsers..."
 "$VENV_PY" - "$VENV_PY" "$HOST_SCRIPT" "$SHIM_PATH" "$HOST_NAME" "$FIREFOX_EXT_ID" <<'PYEOF'
 import json
 import os
@@ -348,3 +362,4 @@ PYEOF
 
 echo ""
 echo "Native Messaging manifests installed cleanly."
+emit_stage 100 100 "Installation complete!"

@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
     <title>Fire Vs Fire</title>
     <link rel="stylesheet" href="./options.css" />
     <link rel="stylesheet" href="../content/content.css" />
@@ -26,7 +27,7 @@
         <h1 class="app-title">Fire Vs Fire</h1>
         <p class="run-state idle" id="run-state" aria-live="polite">
           <span class="dot" aria-hidden="true"></span>
-          <span id="run-state-text">Connected — Idle</span>
+          <span id="run-state-text">Idle</span>
         </p>
       </header>
 
@@ -45,6 +46,25 @@
           </button>
           <button type="button" id="callout-recheck-host-btn" class="btn btn-outline btn-sm">
             Check Connection
+          </button>
+        </div>
+      </div>
+
+      <!-- No Classifiers Installed Callout (shown only when connected with zero installed models) -->
+      <div id="no-classifiers-callout" class="host-callout-banner host-callout-banner--warning" hidden>
+        <div class="host-callout-header">
+          <span class="host-callout-dot" aria-hidden="true"></span>
+          <span class="host-callout-title">No Classifiers Installed</span>
+        </div>
+        <p class="host-callout-desc">
+          No AI classification models are currently installed. Download classifiers in Manage Installations to enable real-time detection.
+        </p>
+        <div class="host-callout-actions">
+          <button type="button" id="callout-install-models-btn" class="btn btn-primary btn-sm">
+            Manage Installations
+          </button>
+          <button type="button" id="callout-recheck-models-btn" class="btn btn-outline btn-sm">
+            Refresh
           </button>
         </div>
       </div>
@@ -218,20 +238,25 @@
           <h2 class="panel-title">Categories</h2>
         </div>
 
-        <button id="add-ensemble" type="button" class="btn btn-outline btn-block">
-          + New category
-        </button>
-
-        <div id="category-strip-wrap" class="category-strip-wrap" hidden>
-          <div id="category-strip" class="category-strip" role="tablist"></div>
+        <div id="category-strip-wrap" class="category-strip-wrap">
+          <div id="category-strip" class="category-strip" role="tablist">
+            <button id="add-ensemble" type="button" class="category-add-card-btn" title="Create a new category">
+              <span class="category-add-plus" aria-hidden="true">+</span>
+              <span class="category-add-label">New category</span>
+            </button>
+          </div>
         </div>
 
-        <div id="category-panel" class="category-detail" hidden></div>
+        <div id="category-stage" class="category-stage">
+          <div id="category-panel" class="category-detail" hidden></div>
+        </div>
       </section>
 
       <details class="collapsible reporting-panel" id="reporting-section">
         <summary class="collapsible-summary">Misclassification reporting</summary>
         <div class="collapsible-body">
+          <button id="enter-reporting-mode-btn" type="button" class="btn btn-outline btn-block" hidden style="margin-bottom: 10px;">Enter reporting mode</button>
+          <p id="enter-reporting-mode-status" class="help-text" hidden style="margin-top: -2px; margin-bottom: 10px;"></p>
           <label class="toggle-row">
             <span class="toggle-row-text">Enable misclassification reporting</span>
             <span class="switch">
@@ -393,6 +418,16 @@
             <span class="toggle-row-text">Orange highlights in categories</span>
             <span class="switch">
               <input type="checkbox" id="orangeCategoryHighlights" />
+              <span class="capsule-track" aria-hidden="true">
+                <span class="capsule-thumb"><span class="capsule-dots"><i></i><i></i><i></i></span></span>
+              </span>
+            </span>
+          </label>
+
+          <label class="toggle-row">
+            <span class="toggle-row-text">Disable button particle effects</span>
+            <span class="switch">
+              <input type="checkbox" id="disableOptionParticles" />
               <span class="capsule-track" aria-hidden="true">
                 <span class="capsule-thumb"><span class="capsule-dots"><i></i><i></i><i></i></span></span>
               </span>

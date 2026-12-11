@@ -4254,6 +4254,80 @@ def main() -> None:
                 })
                 continue
 
+            elif mtype == 'cacheReportedClassifications':
+                req_id = msg.get('requestId')
+                raw_items = msg.get('items') or []
+                cached_count = 0
+                if isinstance(raw_items, list):
+                    for entry in raw_items:
+                        if not isinstance(entry, dict):
+                            continue
+                        mod = 'text' if entry.get('modality') == 'text' else 'image'
+                        raw_item_ids = entry.get('itemIds') if isinstance(entry.get('itemIds'), list) else []
+                        primary_id = str(entry.get('itemId') or '').strip()
+                        if primary_id and primary_id not in raw_item_ids:
+                            raw_item_ids = [primary_id] + list(raw_item_ids)
+                        item_ids = [str(x).strip() for x in raw_item_ids if x]
+                        fallback_id = item_ids[0] if item_ids else ''
+                        raw_specs = entry.get('classifierSpecs') if isinstance(entry.get('classifierSpecs'), list) else []
+                        cache_cids: List[str] = []
+                        for spec in raw_specs:
+                            if not isinstance(spec, dict):
+                                continue
+                            cid = str(spec.get('id') or '').strip()
+                            if not cid:
+                                continue
+                            c_args = spec.get('args') if isinstance(spec.get('args'), dict) else None
+                            formatted = make_classifier_cache_id(cid, c_args)
+                            if formatted not in cache_cids:
+                                cache_cids.append(formatted)
+                            if cid not in cache_cids:
+                                cache_cids.append(cid)
+                        for extra_cid in (entry.get('classifierIds') or []):
+                            ec = str(extra_cid or '').strip()
+                            if ec and ec not in cache_cids:
+                                cache_cids.append(ec)
+                        if not cache_cids:
+                            continue
+
+                        reported_lbl = 1 if int(entry.get('reportedLabel') or 0) == 1 else 0
+                        score_val = 1.0 if reported_lbl == 1 else 0.0
+                        disp_label = str(entry.get('displayLabel') or ('AI generated' if reported_lbl == 1 else 'Human')).strip()
+                        mod_name = str(entry.get('modelName') or disp_label).strip()
+
+                        content_hash = ''
+                        if mod == 'text':
+                            txt = entry.get('text')
+                            if isinstance(txt, str) and txt.strip():
+                                content_hash = ContentCache.compute_content_hash('text', txt, fallback_id=fallback_id)
+                        else:
+                            img_data = entry.get('sanitizedDataUrl')
+                            if isinstance(img_data, str) and img_data.startswith('data:'):
+                                _, raw_bytes, _ = decode_image_payload(img_data)
+                                content_hash = ContentCache.compute_content_hash('image', raw_bytes if raw_bytes else img_data, fallback_id=fallback_id)
+                        if not content_hash:
+                            content_hash = ContentCache.compute_content_hash(mod, '', fallback_id=fallback_id)
+
+                        written = content_cache.set_reported_classification(
+                            content_hash=content_hash,
+                            classifier_ids=cache_cids,
+                            score=score_val,
+                            label=disp_label,
+                            model_name=mod_name,
+                            item_ids=item_ids,
+                        )
+                        if written > 0:
+                            cached_count += 1
+                send_message({
+                    'ok': True,
+                    'type': 'reportedClassificationsCached',
+                    'requestId': req_id,
+                    'cached': cached_count,
+                    'size': content_cache.size(),
+                    'timestamp': int(time.time() * 1000),
+                })
+                continue
+
             elif mtype == 'clearCache':
                 content_cache.clear()
                 send_message({

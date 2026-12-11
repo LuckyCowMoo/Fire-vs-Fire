@@ -2819,6 +2819,115 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message && message.type === 'SUBMIT_COMMUNITY_REPORT_BATCH') {
+    const tabId = sender?.tab?.id;
+    const batchId = message.batchId || '';
+    submitCommunityReportBatchToHf(message.reports, (percent, stage) => {
+      if (tabId != null) {
+        ext.tabs.sendMessage(tabId, {
+          type: 'COMMUNITY_REPORT_BATCH_PROGRESS',
+          batchId,
+          percent,
+          stage
+        }).catch(() => {});
+      }
+    })
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'CACHE_REPORTED_CLASSIFICATIONS') {
+    const items = Array.isArray(message.items) ? message.items : [];
+    if (items.length === 0) {
+      sendResponse({ ok: true, cached: 0 });
+      return false;
+    }
+    const MAX_CHUNK_BYTES = 450000;
+    let chunk = [];
+    let chunkBytes = 0;
+    const flushChunk = () => {
+      if (!chunk.length) return;
+      sendToNativeFireAndForget({
+        version: 2,
+        type: 'cacheReportedClassifications',
+        items: chunk,
+        timestamp: Date.now()
+      });
+      chunk = [];
+      chunkBytes = 0;
+    };
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      let item = rawItem;
+      let approxBytes = JSON.stringify(item).length;
+      if (approxBytes > MAX_CHUNK_BYTES && item.sanitizedDataUrl) {
+        item = Object.assign({}, item, { sanitizedDataUrl: '' });
+        approxBytes = JSON.stringify(item).length;
+      }
+      if (chunk.length > 0 && chunkBytes + approxBytes > MAX_CHUNK_BYTES) {
+        flushChunk();
+      }
+      chunk.push(item);
+      chunkBytes += approxBytes;
+    }
+    flushChunk();
+    sendResponse({ ok: true, queued: items.length });
+    return false;
+  }
+
+  if (message && message.type === 'ENTER_BATCH_REPORT_MODE') {
+    (async () => {
+      let targetTab = null;
+      const activeTabs = await ext.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+      if (activeTabs[0] && /^https?:\/\//i.test(activeTabs[0].url || '')) {
+        targetTab = activeTabs[0];
+      } else {
+        const httpTabs = await ext.tabs.query({ url: ['http://*/*', 'https://*/*'] }).catch(() => []);
+        if (httpTabs.length > 0) {
+          httpTabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+          targetTab = httpTabs.find((t) => t.active && !t.discarded) || httpTabs.find((t) => !t.discarded) || httpTabs[0];
+        }
+      }
+      if (!targetTab || targetTab.id == null) {
+        sendResponse({ ok: false, error: 'Open a webpage tab first to enter reporting mode.' });
+        return;
+      }
+      if (targetTab.windowId != null && ext.windows && ext.windows.update) {
+        await ext.windows.update(targetTab.windowId, { focused: true }).catch(() => {});
+      }
+      await ext.tabs.update(targetTab.id, { active: true }).catch(() => {});
+      const sourceTabId = sender?.tab?.id ?? null;
+      const res = await ext.tabs.sendMessage(targetTab.id, {
+        type: 'ACTIVATE_BATCH_REPORT_MODE',
+        sourceTabId
+      }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
+      if (!res || res.ok === false) {
+        sendResponse({
+          ok: false,
+          error: (res && res.error) ? res.error : 'Could not reach the webpage tab. Reload that webpage and try again.'
+        });
+        return;
+      }
+      sendResponse({ ok: true, tabId: targetTab.id });
+    })().catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (message && message.type === 'BATCH_REPORT_FOCUS_SOURCE_TAB') {
+    const sourceTabId = message.sourceTabId;
+    if (sourceTabId != null) {
+      ext.tabs.get(sourceTabId).then((tab) => {
+        if (tab && tab.windowId != null && ext.windows && ext.windows.update) {
+          ext.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        }
+        return ext.tabs.update(sourceTabId, { active: true });
+      }).catch(() => {});
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (message && message.type === 'CANCEL_ALL') {
     cancelAllNativeWork({ unloadModels: Boolean(message.unloadModels) });
     sendResponse({ ok: true });
@@ -3154,17 +3263,43 @@ async function verifyCommunityHfToken(token) {
   return { ok: true, username, permission: role || 'write' };
 }
 
-async function submitCommunityReportToHf(reportInput, onProgress) {
-  const stored = await ext.storage.local.get(['communityReportingEnabled', 'communityHfToken', 'communityHfUsername']);
-  if (!stored?.communityReportingEnabled) {
-    return { ok: false, error: 'Opt-in community reporting is disabled in Options.' };
+async function fetchImageAsSanitizedJpeg(srcUrl, maxDim = 1024, quality = 0.92) {
+  const url = String(srcUrl || '').trim();
+  if (!url) return null;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    if (!blob || !blob.size) return null;
+    const bmp = await createImageBitmap(blob);
+    try {
+      const origW = bmp.width || 0;
+      const origH = bmp.height || 0;
+      if (origW < 1 || origH < 1) return null;
+      const scale = Math.min(1, maxDim / Math.max(origW, origH));
+      const w = Math.max(1, Math.round(origW * scale));
+      const h = Math.max(1, Math.round(origH * scale));
+      const canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bmp, 0, 0, w, h);
+      const jpegBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
+      const buf = new Uint8Array(await jpegBlob.arrayBuffer());
+      return {
+        sanitizedDataUrl: `data:image/jpeg;base64,${arrayBufferToBase64(buf)}`,
+        width: origW,
+        height: origH
+      };
+    } finally {
+      if (typeof bmp.close === 'function') bmp.close();
+    }
+  } catch (_) {
+    return null;
   }
-  const token = String(stored?.communityHfToken || '').trim();
-  const username = String(stored?.communityHfUsername || '').trim();
-  if (!token || !username) {
-    return { ok: false, error: 'Verify your Hugging Face token in Options first.' };
-  }
+}
 
+async function prepareCommunityReportArtifact(reportInput, username) {
   const modality = reportInput?.modality === 'text' ? 'text' : 'image';
   const safeUser = username.replace(/[^a-zA-Z0-9._-]/g, '_');
   const reportedLabel = Number(reportInput?.reportedLabel) === 1 ? 1 : 0;
@@ -3197,7 +3332,17 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
       byte_length: payloadBytes.byteLength
     };
   } else {
-    const sanitizedDataUrl = String(reportInput?.sanitizedDataUrl || '');
+    let sanitizedDataUrl = String(reportInput?.sanitizedDataUrl || '');
+    let imgWidth = Number(reportInput?.width || 0);
+    let imgHeight = Number(reportInput?.height || 0);
+    if (!sanitizedDataUrl.startsWith('data:image/jpeg;base64,') && reportInput?.srcUrl) {
+      const fetched = await fetchImageAsSanitizedJpeg(reportInput.srcUrl);
+      if (fetched && fetched.sanitizedDataUrl) {
+        sanitizedDataUrl = fetched.sanitizedDataUrl;
+        if (!imgWidth) imgWidth = fetched.width;
+        if (!imgHeight) imgHeight = fetched.height;
+      }
+    }
     if (!sanitizedDataUrl.startsWith('data:image/jpeg;base64,')) {
       return { ok: false, error: 'Missing sanitized JPEG preview bytes.' };
     }
@@ -3214,8 +3359,8 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
       verdict,
       model_id: String(reportInput?.modelId || 'unknown'),
       model_score: typeof reportInput?.modelScore === 'number' ? Number(reportInput.modelScore.toFixed(4)) : null,
-      width: Number(reportInput?.width || 0),
-      height: Number(reportInput?.height || 0),
+      width: imgWidth,
+      height: imgHeight,
       byte_length: payloadBytes.byteLength
     };
   }
@@ -3225,7 +3370,29 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
   const jsonStr = JSON.stringify(reportObj, null, 2);
   const jsonBytes = new TextEncoder().encode(jsonStr);
 
+  return {
+    ok: true,
+    modality,
+    reportedLabel,
+    verdict,
+    sha256,
+    shortId,
+    payloadPath,
+    payloadBytes,
+    jsonPath,
+    jsonBytes,
+    reportObj
+  };
+}
+
+async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, headerDescription, onProgress) {
   onProgress?.(15, 'Preparing Hugging Face pull request…');
+
+  const fileEntries = [];
+  for (const art of artifacts) {
+    fileEntries.push({ path: art.payloadPath, bytes: art.payloadBytes, sha256: art.sha256 });
+    fileEntries.push({ path: art.jsonPath, bytes: art.jsonBytes, sha256: null });
+  }
 
   const preResp = await fetch(
     `https://huggingface.co/api/datasets/${COMMUNITY_REPORTS_HF_REPO}/preupload/main?create_pr=1`,
@@ -3236,10 +3403,11 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        files: [
-          { path: payloadPath, size: payloadBytes.byteLength, sample: arrayBufferToBase64(payloadBytes.slice(0, 512)) },
-          { path: jsonPath, size: jsonBytes.byteLength, sample: arrayBufferToBase64(jsonBytes.slice(0, 512)) }
-        ]
+        files: fileEntries.map((entry) => ({
+          path: entry.path,
+          size: entry.bytes.byteLength,
+          sample: arrayBufferToBase64(entry.bytes.slice(0, 512))
+        }))
       })
     }
   );
@@ -3251,13 +3419,31 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
     };
   }
   const preJson = await preResp.json();
-  const payloadFilePre = (preJson?.files || []).find((f) => f.path === payloadPath) || preJson?.files?.[0];
-  const payloadMode = payloadFilePre?.uploadMode || 'regular';
+  const modeByPath = new Map();
+  for (const f of (preJson?.files || [])) {
+    if (f?.path) modeByPath.set(f.path, f.uploadMode || 'regular');
+  }
 
-  onProgress?.(40, modality === 'text' ? 'Uploading text report to Hugging Face…' : 'Uploading image to Hugging Face…');
+  onProgress?.(35, artifacts.length > 1 ? `Uploading ${artifacts.length} reports to Hugging Face…` : 'Uploading report to Hugging Face…');
 
-  let payloadOpLine = null;
-  if (payloadMode === 'lfs') {
+  const lfsEntries = [];
+  for (const entry of fileEntries) {
+    if (modeByPath.get(entry.path) === 'lfs') {
+      if (!entry.sha256) {
+        entry.sha256 = await sha256Hex(entry.bytes);
+      }
+      lfsEntries.push(entry);
+    }
+  }
+
+  if (lfsEntries.length > 0) {
+    const uniqueLfsByOid = new Map();
+    for (const entry of lfsEntries) {
+      if (!uniqueLfsByOid.has(entry.sha256)) {
+        uniqueLfsByOid.set(entry.sha256, entry);
+      }
+    }
+    const lfsUniqueList = Array.from(uniqueLfsByOid.values());
     const lfsResp = await fetch(
       `https://huggingface.co/datasets/${COMMUNITY_REPORTS_HF_REPO}.git/info/lfs/objects/batch`,
       {
@@ -3270,7 +3456,7 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
         body: JSON.stringify({
           operation: 'upload',
           transfers: ['basic'],
-          objects: [{ oid: sha256, size: payloadBytes.byteLength }],
+          objects: lfsUniqueList.map((e) => ({ oid: e.sha256, size: e.bytes.byteLength })),
           hash_algo: 'sha256'
         })
       }
@@ -3279,59 +3465,64 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
       return { ok: false, error: `Hugging Face LFS batch failed (HTTP ${lfsResp.status})` };
     }
     const lfsData = await lfsResp.json();
-    const obj = lfsData?.objects?.[0];
-    if (obj?.error) {
-      const code = obj.error.code || 'error';
-      const msg = obj.error.message || 'Check Hugging Face token permissions.';
-      return { ok: false, error: `Hugging Face LFS rejected upload (${code}): ${msg}` };
-    }
-    if (obj?.actions?.upload?.href) {
-      const putResp = await fetch(obj.actions.upload.href, {
-        method: 'PUT',
-        headers: obj.actions.upload.header || {},
-        body: payloadBytes
-      });
-      if (!putResp.ok) {
-        return { ok: false, error: `Hugging Face LFS upload failed (HTTP ${putResp.status})` };
+    const lfsObjects = Array.isArray(lfsData?.objects) ? lfsData.objects : [];
+    for (let i = 0; i < lfsUniqueList.length; i++) {
+      const entry = lfsUniqueList[i];
+      const obj = lfsObjects.find((o) => o && o.oid === entry.sha256) || lfsObjects[i];
+      if (obj?.error) {
+        const code = obj.error.code || 'error';
+        const msg = obj.error.message || 'Check Hugging Face token permissions.';
+        return { ok: false, error: `Hugging Face LFS rejected upload (${code}): ${msg}` };
       }
-      if (obj.actions.verify?.href) {
-        const verifyHeaders = Object.assign({ 'Content-Type': 'application/vnd.git-lfs+json' }, obj.actions.verify.header || {});
-        if (obj.actions.verify.href.startsWith('https://huggingface.co/') && !verifyHeaders.Authorization) {
-          verifyHeaders.Authorization = `Bearer ${token}`;
-        }
-        const verifyResp = await fetch(obj.actions.verify.href, {
-          method: 'POST',
-          headers: verifyHeaders,
-          body: JSON.stringify({ oid: sha256, size: payloadBytes.byteLength })
+      if (obj?.actions?.upload?.href) {
+        const putResp = await fetch(obj.actions.upload.href, {
+          method: 'PUT',
+          headers: obj.actions.upload.header || {},
+          body: entry.bytes
         });
-        if (!verifyResp.ok) {
-          return { ok: false, error: `Hugging Face LFS verify failed (HTTP ${verifyResp.status})` };
+        if (!putResp.ok) {
+          return { ok: false, error: `Hugging Face LFS upload failed (HTTP ${putResp.status})` };
+        }
+        if (obj.actions.verify?.href) {
+          const verifyHeaders = Object.assign({ 'Content-Type': 'application/vnd.git-lfs+json' }, obj.actions.verify.header || {});
+          if (obj.actions.verify.href.startsWith('https://huggingface.co/') && !verifyHeaders.Authorization) {
+            verifyHeaders.Authorization = `Bearer ${token}`;
+          }
+          const verifyResp = await fetch(obj.actions.verify.href, {
+            method: 'POST',
+            headers: verifyHeaders,
+            body: JSON.stringify({ oid: entry.sha256, size: entry.bytes.byteLength })
+          });
+          if (!verifyResp.ok) {
+            return { ok: false, error: `Hugging Face LFS verify failed (HTTP ${verifyResp.status})` };
+          }
         }
       }
+      const uploadPct = 35 + Math.round(((i + 1) / lfsUniqueList.length) * 40);
+      onProgress?.(uploadPct, artifacts.length > 1 ? `Uploaded ${i + 1}/${lfsUniqueList.length} media files…` : 'Uploaded media file…');
     }
-    payloadOpLine = JSON.stringify({
-      key: 'lfsFile',
-      value: { path: payloadPath, algo: 'sha256', oid: sha256, size: payloadBytes.byteLength }
-    });
-  } else {
-    payloadOpLine = JSON.stringify({
-      key: 'file',
-      value: { path: payloadPath, content: arrayBufferToBase64(payloadBytes), encoding: 'base64' }
-    });
   }
 
-  onProgress?.(75, 'Creating Hugging Face pull request…');
+  onProgress?.(80, 'Creating Hugging Face pull request…');
 
   const headerLine = JSON.stringify({
     key: 'header',
     value: {
-      summary: `Community ${modality} report (${verdict}) by @${username} [${shortId}]`,
-      description: `Modality: ${modality} | Verdict: ${verdict} | Model ID: ${reportObj.model_id} (${reportObj.model_score ?? 'n/a'})`
+      summary: headerSummary,
+      description: headerDescription
     }
   });
-  const jsonOpLine = JSON.stringify({
-    key: 'file',
-    value: { path: jsonPath, content: arrayBufferToBase64(jsonBytes), encoding: 'base64' }
+  const opLines = fileEntries.map((entry) => {
+    if (modeByPath.get(entry.path) === 'lfs') {
+      return JSON.stringify({
+        key: 'lfsFile',
+        value: { path: entry.path, algo: 'sha256', oid: entry.sha256, size: entry.bytes.byteLength }
+      });
+    }
+    return JSON.stringify({
+      key: 'file',
+      value: { path: entry.path, content: arrayBufferToBase64(entry.bytes), encoding: 'base64' }
+    });
   });
 
   const commitResp = await fetch(
@@ -3342,7 +3533,7 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/x-ndjson'
       },
-      body: [headerLine, payloadOpLine, jsonOpLine].join('\n')
+      body: [headerLine, ...opLines].join('\n')
     }
   );
   if (!commitResp.ok) {
@@ -3354,6 +3545,60 @@ async function submitCommunityReportToHf(reportInput, onProgress) {
   return {
     ok: true,
     prUrl: commitJson?.pullRequestUrl || commitJson?.commitUrl || `https://huggingface.co/datasets/${COMMUNITY_REPORTS_HF_REPO}/discussions`,
-    sha256
+    sha256: artifacts[0]?.sha256 || '',
+    count: artifacts.length
   };
+}
+
+async function submitCommunityReportToHf(reportInput, onProgress) {
+  const stored = await ext.storage.local.get(['communityReportingEnabled', 'communityHfToken', 'communityHfUsername']);
+  if (!stored?.communityReportingEnabled) {
+    return { ok: false, error: 'Opt-in community reporting is disabled in Options.' };
+  }
+  const token = String(stored?.communityHfToken || '').trim();
+  const username = String(stored?.communityHfUsername || '').trim();
+  if (!token || !username) {
+    return { ok: false, error: 'Verify your Hugging Face token in Options first.' };
+  }
+
+  const art = await prepareCommunityReportArtifact(reportInput, username);
+  if (!art.ok) return art;
+
+  const headerSummary = `Community ${art.modality} report (${art.verdict}) by @${username} [${art.shortId}]`;
+  const headerDescription = `Modality: ${art.modality} | Verdict: ${art.verdict} | Model ID: ${art.reportObj.model_id} (${art.reportObj.model_score ?? 'n/a'})`;
+  return commitCommunityArtifactsToHf([art], token, headerSummary, headerDescription, onProgress);
+}
+
+async function submitCommunityReportBatchToHf(reportsInput, onProgress) {
+  const stored = await ext.storage.local.get(['communityHfToken', 'communityHfUsername']);
+  const token = String(stored?.communityHfToken || '').trim();
+  const username = String(stored?.communityHfUsername || '').trim();
+  if (!token || !username) {
+    return { ok: false, error: 'Verify your Hugging Face token in Options -> Misclassification reporting first.' };
+  }
+  if (!Array.isArray(reportsInput) || reportsInput.length === 0) {
+    return { ok: false, error: 'No marked elements to submit.' };
+  }
+
+  onProgress?.(5, 'Preparing marked elements…');
+  const dedupedByShortId = new Map();
+  let skippedCount = 0;
+  for (const item of reportsInput) {
+    const art = await prepareCommunityReportArtifact(item, username);
+    if (!art.ok) {
+      skippedCount += 1;
+      continue;
+    }
+    dedupedByShortId.set(art.shortId, art);
+  }
+  const artifacts = Array.from(dedupedByShortId.values());
+  if (artifacts.length === 0) {
+    return { ok: false, error: 'None of the marked elements could be prepared for submission.' };
+  }
+
+  const aiCount = artifacts.filter((a) => a.reportedLabel === 1).length;
+  const authenticCount = artifacts.length - aiCount;
+  const headerSummary = `Community batch report (${artifacts.length} items: ${aiCount} AI, ${authenticCount} Authentic) by @${username}`;
+  const headerDescription = `Single-commit batch submission of ${artifacts.length} marked elements (${aiCount} AI, ${authenticCount} Authentic${skippedCount ? `, ${skippedCount} skipped` : ''}).`;
+  return commitCommunityArtifactsToHf(artifacts, token, headerSummary, headerDescription, onProgress);
 }

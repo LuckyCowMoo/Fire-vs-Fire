@@ -79,6 +79,7 @@ const disableUpdateNotificationsInput = document.getElementById('disableUpdateNo
 const cornerDockedBadgeInput = document.getElementById('cornerDockedBadge');
 const enableManualBlurContextMenuInput = document.getElementById('enableManualBlurContextMenu');
 const orangeCategoryHighlightsInput = document.getElementById('orangeCategoryHighlights');
+const disableOptionParticlesInput = document.getElementById('disableOptionParticles');
 const minTextLengthInput = document.getElementById('minTextLength');
 const minTextLengthValue = document.getElementById('minTextLengthValue');
 
@@ -94,11 +95,17 @@ function syncBatteryThresholdAppearance() {
 
 let isHostConnected = false;
 let calloutAllowed = false;
+let modelsCheckCompleted = false;
 
 function updateCalloutVisibility() {
   const calloutEl = document.getElementById('host-disconnected-callout');
   if (calloutEl) {
     calloutEl.hidden = !calloutAllowed || isHostConnected;
+  }
+  const noClassifiersEl = document.getElementById('no-classifiers-callout');
+  if (noClassifiersEl) {
+    const hasModels = Array.isArray(availableClassifiers) && availableClassifiers.length > 0;
+    noClassifiersEl.hidden = !(isHostConnected && modelsCheckCompleted && !hasModels);
   }
 }
 
@@ -113,6 +120,11 @@ let isPowerPaused = false;
 let currentPowerStatus = null;
 let disableUpdateNotifications = false;
 let orangeCategoryHighlights = false;
+let disableOptionParticles = false;
+
+function shouldSkipOptionParticles() {
+  return prefersReducedMotion || disableOptionParticles;
+}
 let settingsLoaded = false;
 let latestUpdateStatus = null;
 let availableImageLibraries = [];
@@ -125,6 +137,7 @@ const updateBannerStatusEl = document.getElementById('update-banner-status');
 
 const categoryStripWrapEl = document.getElementById('category-strip-wrap');
 const categoryStripEl = document.getElementById('category-strip');
+const categoryStageEl = document.getElementById('category-stage');
 const categoryPanelEl = document.getElementById('category-panel');
 const addEnsembleBtn = document.getElementById('add-ensemble');
 const runStateEl = document.getElementById('run-state');
@@ -404,7 +417,7 @@ function startPointEmberLoop(targetLayer, st) {
 
 function spawnParticles(clientX, clientY, options = {}) {
   const targetLayer = options.layer || particleLayerEl || particleBackLayerEl;
-  if (prefersReducedMotion || !targetLayer) return;
+  if (shouldSkipOptionParticles() || !targetLayer) return;
   if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
 
   const ready = ensurePointEmberState(targetLayer);
@@ -522,7 +535,7 @@ function shieldComponentDuringBurst(element, durationMs) {
 
 function spawnParticlesBehindComponent(element, options = {}) {
   const targetLayer = particleBackLayerEl || particleLayerEl;
-  if (prefersReducedMotion || !targetLayer || !element || !element.getBoundingClientRect) return;
+  if (shouldSkipOptionParticles() || !targetLayer || !element || !element.getBoundingClientRect) return;
 
   const rect = element.getBoundingClientRect();
   if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
@@ -571,7 +584,7 @@ function spawnParticlesBehindComponent(element, options = {}) {
 
 function spawnSmokeBehindComponent(element, options = {}) {
   const targetLayer = particleBackLayerEl || particleLayerEl;
-  if (prefersReducedMotion || !targetLayer || !element || !element.getBoundingClientRect) return;
+  if (shouldSkipOptionParticles() || !targetLayer || !element || !element.getBoundingClientRect) return;
 
   const rect = element.getBoundingClientRect();
   if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
@@ -1491,6 +1504,7 @@ function runWoodEmbers(element, targetLayer, opts = {}) {
 }
 
 function triggerSliderHeatAndLight(input, clientX, clientY, options = {}) {
+  if (shouldSkipOptionParticles()) return;
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
   if (now - lastSliderShimmerAt < 200) return;
   lastSliderShimmerAt = now;
@@ -1527,6 +1541,7 @@ function triggerSliderHeatAndLight(input, clientX, clientY, options = {}) {
 }
 
 function spawnColorParticles(clientX, clientY, rgb, sliderValue = 0, sliderInput = null) {
+  if (shouldSkipOptionParticles()) return;
   const intensity = sliderIntensity(sliderValue, 0, 255);
   const now = performance.now();
   if (now - lastColorParticleAt < 32) return;
@@ -1562,7 +1577,7 @@ function initCollapsibleAnimations() {
           iframe.src = iframe.dataset.src;
         }
       }
-      if (!prefersReducedMotion) {
+      if (!shouldSkipOptionParticles()) {
         requestAnimationFrame(() => {
           if (details.open) {
             spawnParticlesBehindComponent(details);
@@ -1586,6 +1601,7 @@ function initInteractionParticles() {
   root.addEventListener(
     'click',
     (event) => {
+      if (shouldSkipOptionParticles()) return;
       if (event.target instanceof HTMLInputElement && event.target.type === 'range') return;
       if (event.target instanceof HTMLSelectElement) return;
       if (event.target.closest && event.target.closest('.collapsible-summary')) return;
@@ -1608,6 +1624,7 @@ function initInteractionParticles() {
   root.addEventListener(
     'input',
     (event) => {
+      if (shouldSkipOptionParticles()) return;
       const input = event.target;
       if (!(input instanceof HTMLInputElement)) return;
       if (input.type !== 'range') return;
@@ -1627,6 +1644,7 @@ function initInteractionParticles() {
   );
 
   root.addEventListener('change', (event) => {
+    if (shouldSkipOptionParticles()) return;
     const el = event.target;
     if (el instanceof HTMLSelectElement) {
       if (el.id === 'batteryThreshold' && (parseInt(el.value || '0', 10) || 0) === 0) {
@@ -1652,21 +1670,80 @@ function initInteractionParticles() {
   });
 }
 
-function animateCategoryPanelEntrance() {
-  if (!categoryPanelEl || prefersReducedMotion) return;
-  categoryPanelEl.classList.remove('category-panel--drop-in');
+const CATEGORY_SLIDE_CLASSES = [
+  'category-panel--slide-in-right',
+  'category-panel--slide-in-left',
+  'category-panel--slide-out-left',
+  'category-panel--slide-out-right'
+];
+
+function slideCategoryPanel(direction, updateFn) {
+  const stage = categoryStageEl || (categoryPanelEl ? categoryPanelEl.parentElement : null);
+  const isBackward = direction === 'backward';
+
+  if (stage) {
+    stage.querySelectorAll('.category-panel--ghost').forEach((g) => g.remove());
+  }
+
+  let ghost = null;
+  if (
+    !prefersReducedMotion &&
+    stage &&
+    categoryPanelEl &&
+    !categoryPanelEl.hidden &&
+    categoryPanelEl.innerHTML.trim() !== ''
+  ) {
+    ghost = categoryPanelEl.cloneNode(true);
+    const origControls = categoryPanelEl.querySelectorAll('input, select, textarea');
+    const ghostControls = ghost.querySelectorAll('input, select, textarea');
+    for (let i = 0; i < origControls.length && i < ghostControls.length; i += 1) {
+      const o = origControls[i];
+      const g = ghostControls[i];
+      if (o.type === 'checkbox' || o.type === 'radio') {
+        g.checked = o.checked;
+      } else {
+        g.value = o.value;
+      }
+    }
+    ghost.removeAttribute('id');
+    ghost.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+    ghost.querySelectorAll('[for]').forEach((el) => el.removeAttribute('for'));
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.classList.remove(...CATEGORY_SLIDE_CLASSES);
+    ghost.classList.add(
+      'category-panel--ghost',
+      isBackward ? 'category-panel--slide-out-right' : 'category-panel--slide-out-left'
+    );
+  }
+
+  if (typeof updateFn === 'function') {
+    updateFn();
+  }
+
+  if (ghost && stage) {
+    stage.appendChild(ghost);
+    let removed = false;
+    const cleanup = () => {
+      if (removed) return;
+      removed = true;
+      ghost.remove();
+    };
+    ghost.addEventListener('animationend', cleanup, { once: true });
+    setTimeout(cleanup, 280);
+  }
+
+  if (!categoryPanelEl || categoryPanelEl.hidden || prefersReducedMotion) return;
+  categoryPanelEl.classList.remove(...CATEGORY_SLIDE_CLASSES);
   void categoryPanelEl.offsetWidth;
-  categoryPanelEl.classList.add('category-panel--drop-in');
+  const inClass = isBackward ? 'category-panel--slide-in-left' : 'category-panel--slide-in-right';
+  categoryPanelEl.classList.add(inClass);
   categoryPanelEl.addEventListener(
     'animationend',
     () => {
-      categoryPanelEl.classList.remove('category-panel--drop-in');
+      categoryPanelEl.classList.remove(inClass);
     },
     { once: true }
   );
-  requestAnimationFrame(() => {
-    spawnParticlesBehindComponent(categoryPanelEl);
-  });
 }
 
 const CATEGORY_PANEL_MODE = {
@@ -1774,28 +1851,28 @@ function updateHeaderStatus() {
 
   if (!isHostConnected) {
     runStateEl.classList.add('disconnected');
-    runStateTextEl.textContent = 'Native Host Disconnected';
+    runStateTextEl.textContent = 'No Native Host Detected';
     setStatusLogoSrc('icons/icon.svg');
   } else if (enabledInput && !enabledInput.checked) {
     runStateEl.classList.add('paused');
-    runStateTextEl.textContent = 'Connected — Paused (Disabled)';
+    runStateTextEl.textContent = 'Paused (Disabled)';
     setStatusLogoSrc('icons/icon.svg');
   } else if (isPowerPaused) {
     runStateEl.classList.add('paused');
     const reason = (currentPowerStatus && currentPowerStatus.vram_pressure && pauseOnVramPressureInput?.checked)
       ? 'giving way'
       : ((currentPowerStatus && currentPowerStatus.is_plugged_in === false) ? 'On Battery' : 'Low Battery');
-    runStateTextEl.textContent = `Connected — Paused (${reason})`;
+    runStateTextEl.textContent = `Paused (${reason})`;
     setStatusLogoSrc('icons/icon.svg');
   } else if (isClassifying) {
     runStateEl.classList.add('loading');
     runStateTextEl.textContent = classifyCount > 0
-      ? `Connected — Classifying (${classifyCount})`
-      : 'Connected — Classifying';
+      ? `Classifying (${classifyCount})`
+      : 'Classifying';
     setStatusLogoSrc('icons/icon-loading.svg');
   } else {
     runStateEl.classList.add('idle');
-    runStateTextEl.textContent = 'Connected — Idle';
+    runStateTextEl.textContent = 'Idle';
     setStatusLogoSrc('icons/icon.svg');
   }
 
@@ -2680,12 +2757,21 @@ function renderCategoryStrip(classifierNamesById) {
     tile.appendChild(footerEl);
 
     tile.addEventListener('click', () => {
-      categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
-      categoryPanelState.context = 'edit';
-      categoryPanelState.draftModality = null;
-      categoryPanelState.targetEnsembleIndex = null;
-      selectedCategoryIndex = index;
-      renderEnsembles({ scrollStripToSelection: true });
+      const prevMode = categoryPanelState.mode;
+      const prevIndex = selectedCategoryIndex;
+      if (prevMode === CATEGORY_PANEL_MODE.DETAIL && index === prevIndex) return;
+      const direction = prevMode !== CATEGORY_PANEL_MODE.DETAIL
+        ? 'backward'
+        : (index > prevIndex ? 'forward' : 'backward');
+
+      slideCategoryPanel(direction, () => {
+        categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
+        categoryPanelState.context = 'edit';
+        categoryPanelState.draftModality = null;
+        categoryPanelState.targetEnsembleIndex = null;
+        selectedCategoryIndex = index;
+        renderEnsembles({ scrollStripToSelection: true });
+      });
     });
 
     // Attached Remove Button beneath (3s hold to delete with left-to-right fill)
@@ -2769,6 +2855,10 @@ function renderCategoryStrip(classifierNamesById) {
     card.appendChild(deleteBtn);
     categoryStripEl.appendChild(card);
   });
+
+  if (addEnsembleBtn) {
+    categoryStripEl.appendChild(addEnsembleBtn);
+  }
 }
 
 function renderModalityPicker(classifierNamesById) {
@@ -2795,16 +2885,18 @@ function renderModalityPicker(classifierNamesById) {
     <span>Cancel</span>
   `;
   cancelBtn.addEventListener('click', () => {
-    categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
-    categoryPanelState.context = 'edit';
-    categoryPanelState.draftModality = null;
-    categoryPanelState.targetEnsembleIndex = null;
-    if (categoryPanelState.previousIndex >= 0 && categoryPanelState.previousIndex < ensembleConfigs.length) {
-      selectedCategoryIndex = categoryPanelState.previousIndex;
-    } else {
-      normalizeSelectedIndex();
-    }
-    renderEnsembles();
+    slideCategoryPanel('backward', () => {
+      categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
+      categoryPanelState.context = 'edit';
+      categoryPanelState.draftModality = null;
+      categoryPanelState.targetEnsembleIndex = null;
+      if (categoryPanelState.previousIndex >= 0 && categoryPanelState.previousIndex < ensembleConfigs.length) {
+        selectedCategoryIndex = categoryPanelState.previousIndex;
+      } else {
+        normalizeSelectedIndex();
+      }
+      renderEnsembles({ scrollStripToSelection: true });
+    });
   });
 
   topBar.appendChild(cancelBtn);
@@ -2886,10 +2978,11 @@ function renderModalityPicker(classifierNamesById) {
     card.appendChild(countSpan);
 
     card.addEventListener('click', () => {
-      categoryPanelState.draftModality = mod.key;
-      categoryPanelState.mode = CATEGORY_PANEL_MODE.PICK_CLASSIFIER;
-      animateCategoryPanelEntrance();
-      renderCategoryPanel(selectedCategoryIndex, classifierNamesById);
+      slideCategoryPanel('forward', () => {
+        categoryPanelState.draftModality = mod.key;
+        categoryPanelState.mode = CATEGORY_PANEL_MODE.PICK_CLASSIFIER;
+        renderCategoryPanel(selectedCategoryIndex, classifierNamesById);
+      });
     });
 
     grid.appendChild(card);
@@ -2928,18 +3021,20 @@ function renderClassifierPicker(classifierNamesById) {
 
   if (isCreate) {
     backBtn.addEventListener('click', () => {
-      categoryPanelState.mode = CATEGORY_PANEL_MODE.PICK_MODALITY;
-      animateCategoryPanelEntrance();
-      renderCategoryPanel(selectedCategoryIndex, classifierNamesById);
+      slideCategoryPanel('backward', () => {
+        categoryPanelState.mode = CATEGORY_PANEL_MODE.PICK_MODALITY;
+        renderCategoryPanel(selectedCategoryIndex, classifierNamesById);
+      });
     });
   } else {
     backBtn.addEventListener('click', () => {
-      categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
-      categoryPanelState.context = 'edit';
-      categoryPanelState.draftModality = null;
-      categoryPanelState.targetEnsembleIndex = null;
-      animateCategoryPanelEntrance();
-      renderCategoryPanel(selectedCategoryIndex, classifierNamesById);
+      slideCategoryPanel('backward', () => {
+        categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
+        categoryPanelState.context = 'edit';
+        categoryPanelState.draftModality = null;
+        categoryPanelState.targetEnsembleIndex = null;
+        renderCategoryPanel(selectedCategoryIndex, classifierNamesById);
+      });
     });
   }
 
@@ -3016,7 +3111,7 @@ function renderClassifierPicker(classifierNamesById) {
       forgeBtn.style.marginTop = '8px';
       forgeBtn.style.borderColor = 'rgba(52, 211, 153, 0.55)';
       forgeBtn.style.color = '#6ee7b7';
-      forgeBtn.textContent = '🔥 Make Your Own Classifier (FvF Bellows)';
+      forgeBtn.textContent = 'Make Your Own Classifier (FvF Bellows)';
       forgeBtn.addEventListener('click', () => {
         ext.runtime.sendMessage({ type: 'OPEN_BELLOWS', modality }).catch(() => {});
       });
@@ -3078,20 +3173,24 @@ function renderClassifierPicker(classifierNamesById) {
           ensembleConfigs.push(newEnsemble);
           selectedCategoryIndex = ensembleConfigs.length - 1;
           await saveEnsembles();
-          categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
-          categoryPanelState.context = 'edit';
-          categoryPanelState.draftModality = null;
-          categoryPanelState.targetEnsembleIndex = null;
-          renderEnsembles({ scrollStripToSelection: true });
+          slideCategoryPanel('forward', () => {
+            categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
+            categoryPanelState.context = 'edit';
+            categoryPanelState.draftModality = null;
+            categoryPanelState.targetEnsembleIndex = null;
+            renderEnsembles({ scrollStripToSelection: true });
+          });
         } else if (targetEnsemble) {
           const nextClassifiers = [...activeClassifierIds, model.id];
           updateEnsembleClassifiers(targetEnsemble, nextClassifiers);
           await saveEnsembles();
-          categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
-          categoryPanelState.context = 'edit';
-          categoryPanelState.draftModality = null;
-          categoryPanelState.targetEnsembleIndex = null;
-          renderEnsembles();
+          slideCategoryPanel('backward', () => {
+            categoryPanelState.mode = CATEGORY_PANEL_MODE.DETAIL;
+            categoryPanelState.context = 'edit';
+            categoryPanelState.draftModality = null;
+            categoryPanelState.targetEnsembleIndex = null;
+            renderEnsembles();
+          });
         }
       };
 
@@ -3118,7 +3217,7 @@ function renderClassifierPicker(classifierNamesById) {
     bellowsCard.style.cursor = 'pointer';
     bellowsCard.innerHTML = `
       <div class="classifier-pick-card-main">
-        <span class="classifier-pick-name" style="color: #6ee7b7;">🔥 Make Your Own Classifier (FvF Bellows)</span>
+        <span class="classifier-pick-name" style="color: #6ee7b7;">Make Your Own Classifier (FvF Bellows)</span>
         <div class="classifier-pick-meta">
           <span class="classifier-rate">Train a custom ${modalityLabel.toLowerCase()} classifier locally on your own hardware</span>
         </div>
@@ -3382,15 +3481,16 @@ function renderCategoryPanel(index, classifierNamesById) {
     <span>+ Add Classifier</span>
   `;
   addClassifierBtn.addEventListener('click', () => {
-    categoryPanelState = {
-      mode: CATEGORY_PANEL_MODE.PICK_CLASSIFIER,
-      context: 'add_classifier',
-      draftModality: ensemble.modality || 'image',
-      targetEnsembleIndex: index,
-      previousIndex: index
-    };
-    animateCategoryPanelEntrance();
-    renderCategoryPanel(index, classifierNamesById);
+    slideCategoryPanel('forward', () => {
+      categoryPanelState = {
+        mode: CATEGORY_PANEL_MODE.PICK_CLASSIFIER,
+        context: 'add_classifier',
+        draftModality: ensemble.modality || 'image',
+        targetEnsembleIndex: index,
+        previousIndex: index
+      };
+      renderCategoryPanel(index, classifierNamesById);
+    });
   });
   categoryPanelEl.appendChild(addClassifierBtn);
 
@@ -3775,24 +3875,19 @@ function renderEnsembles(options = {}) {
   const isWizardMode = categoryPanelState.mode !== CATEGORY_PANEL_MODE.DETAIL;
 
   if (categoryStripWrapEl) {
-    categoryStripWrapEl.hidden = !hasCategories;
+    categoryStripWrapEl.hidden = false;
   }
   if (categoryPanelEl) {
     categoryPanelEl.hidden = !hasCategories && !isWizardMode;
   }
 
-  if (hasCategories) {
-    renderCategoryStrip(classifierNamesById);
-  } else if (categoryStripEl) {
-    categoryStripEl.innerHTML = '';
-  }
+  renderCategoryStrip(classifierNamesById);
 
   if (hasCategories || isWizardMode) {
     renderCategoryPanel(selectedCategoryIndex, classifierNamesById);
 
     if (scrollStripToSelection && hasCategories) {
       scrollCategoryStripToSelected();
-      animateCategoryPanelEntrance();
     }
   } else if (categoryPanelEl) {
     categoryPanelEl.innerHTML = '';
@@ -3998,6 +4093,7 @@ function writeUiSnapshotCache() {
       cornerDockedBadge: cornerDockedBadgeInput ? Boolean(cornerDockedBadgeInput.checked) : true,
       enableManualBlurContextMenu: Boolean(enableManualBlurContextMenuInput?.checked),
       orangeCategoryHighlights: Boolean(orangeCategoryHighlightsInput?.checked),
+      disableOptionParticles: Boolean(disableOptionParticlesInput?.checked),
       minTextLength: (() => {
         const parsed = parseInt(minTextLengthInput?.value ?? '250', 10);
         return Number.isFinite(parsed) ? Math.max(0, Math.min(500, parsed)) : 250;
@@ -4113,6 +4209,12 @@ function applySettingsToUI(res, { render = true } = {}) {
   if (orangeCategoryHighlightsInput) {
     orangeCategoryHighlightsInput.checked = Boolean(orangeCategoryHighlights);
   }
+  if (typeof res.disableOptionParticles === 'boolean') {
+    disableOptionParticles = res.disableOptionParticles;
+  }
+  if (disableOptionParticlesInput) {
+    disableOptionParticlesInput.checked = Boolean(disableOptionParticles);
+  }
   if (typeof res.minTextLength === 'number' && Number.isFinite(res.minTextLength)) {
     minTextLengthInput.value = Math.max(0, Math.min(500, res.minTextLength));
   }
@@ -4182,6 +4284,7 @@ async function load() {
       'cornerDockedBadge',
       'enableManualBlurContextMenu',
       'orangeCategoryHighlights',
+      'disableOptionParticles',
       'minTextLength',
       'classifierTimings',
       'ensembleConfigsV2'
@@ -4396,6 +4499,14 @@ if (orangeCategoryHighlightsInput) {
   });
 }
 
+if (disableOptionParticlesInput) {
+  disableOptionParticlesInput.addEventListener('change', async () => {
+    disableOptionParticles = Boolean(disableOptionParticlesInput.checked);
+    await saveSetting('disableOptionParticles', disableOptionParticles);
+    writeUiSnapshotCache();
+  });
+}
+
 if (minTextLengthInput) {
   minTextLengthInput.addEventListener('input', updateDisplays);
   minTextLengthInput.addEventListener('change', async () => {
@@ -4467,17 +4578,22 @@ window.addEventListener('beforeunload', () => {
 
 if (addEnsembleBtn) {
   addEnsembleBtn.addEventListener('click', () => {
-    categoryPanelState = {
-      mode: CATEGORY_PANEL_MODE.PICK_MODALITY,
-      context: 'create',
-      draftModality: null,
-      targetEnsembleIndex: null,
-      previousIndex: selectedCategoryIndex
-    };
-    if (categoryPanelEl) {
-      categoryPanelEl.hidden = false;
-    }
-    renderEnsembles();
+    slideCategoryPanel('forward', () => {
+      categoryPanelState = {
+        mode: CATEGORY_PANEL_MODE.PICK_MODALITY,
+        context: 'create',
+        draftModality: null,
+        targetEnsembleIndex: null,
+        previousIndex: selectedCategoryIndex
+      };
+      if (categoryPanelEl) {
+        categoryPanelEl.hidden = false;
+      }
+      renderEnsembles();
+      if (categoryStripEl) {
+        categoryStripEl.scrollLeft = categoryStripEl.scrollWidth;
+      }
+    });
     if (categoryPanelEl) {
       categoryPanelEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
@@ -4637,6 +4753,8 @@ async function fetchModels({ forceUpdateCheck = false } = {}) {
     }
     const classifiersChanged = JSON.stringify(availableClassifiers) !== JSON.stringify(nextClassifiers);
     availableClassifiers = nextClassifiers;
+    modelsCheckCompleted = true;
+    updateCalloutVisibility();
     if (classifiersChanged || (categoryPanelEl && !categoryPanelEl.hidden && categoryPanelEl.childElementCount === 0)) {
       renderEnsembles();
     } else if (hostTimings) {
@@ -4654,6 +4772,7 @@ async function fetchModels({ forceUpdateCheck = false } = {}) {
     perfMark('models_done');
   } catch (err) {
     console.warn('LIST_MODELS failed', err);
+    updateCalloutVisibility();
     if (!availableClassifiers.length) {
       renderEnsembles();
     }
@@ -4935,6 +5054,31 @@ function initNavButtonsAndHostUpdater() {
     });
   }
 
+  const calloutInstallModelsBtn = document.getElementById('callout-install-models-btn');
+  if (calloutInstallModelsBtn) {
+    calloutInstallModelsBtn.addEventListener('click', () => {
+      ext.runtime.sendMessage({ type: 'OPEN_MODELS_HUB' }).catch(() => {
+        if (ext.tabs && ext.tabs.create) {
+          ext.tabs.create({ url: ext.runtime.getURL('docs/index.html?screen=2&manage=1') });
+        }
+      });
+    });
+  }
+
+  const calloutRecheckModelsBtn = document.getElementById('callout-recheck-models-btn');
+  if (calloutRecheckModelsBtn) {
+    calloutRecheckModelsBtn.addEventListener('click', async () => {
+      calloutRecheckModelsBtn.disabled = true;
+      calloutRecheckModelsBtn.textContent = 'Checking…';
+      try {
+        await fetchModels({ forceUpdateCheck: false });
+      } finally {
+        calloutRecheckModelsBtn.disabled = false;
+        calloutRecheckModelsBtn.textContent = 'Refresh';
+      }
+    });
+  }
+
   const reconnectBtn = document.getElementById('reconnect-host-btn');
   if (reconnectBtn) {
     reconnectBtn.addEventListener('click', async () => {
@@ -5117,12 +5261,46 @@ function initNavButtonsAndHostUpdater() {
 
 function initCommunityReportingSettings() {
   const toggleEl = document.getElementById('communityReportingEnabled');
+  const enterModeBtn = document.getElementById('enter-reporting-mode-btn');
+  const enterModeStatusEl = document.getElementById('enter-reporting-mode-status');
   const configEl = document.getElementById('community-reporting-config');
   const instructionsEl = document.getElementById('community-hf-token-instructions');
   const tokenEl = document.getElementById('communityHfToken');
   const toggleTokenVisBtn = document.getElementById('toggle-community-hf-token-btn');
   const verifyBtn = document.getElementById('verify-community-hf-btn');
   const statusEl = document.getElementById('community-hf-status');
+  if (enterModeBtn) {
+    enterModeBtn.addEventListener('click', async () => {
+      if (enterModeStatusEl) {
+        enterModeStatusEl.hidden = true;
+        enterModeStatusEl.textContent = '';
+      }
+      enterModeBtn.disabled = true;
+      const prevText = enterModeBtn.textContent;
+      enterModeBtn.textContent = 'Opening reporting mode…';
+      try {
+        const res = await ext.runtime.sendMessage({ type: 'ENTER_BATCH_REPORT_MODE' });
+        if (!res || !res.ok) {
+          if (enterModeStatusEl) {
+            enterModeStatusEl.textContent = (res && res.error) ? res.error : 'Open a normal webpage tab first to enter reporting mode.';
+            enterModeStatusEl.style.color = '#f87171';
+            enterModeStatusEl.hidden = false;
+          }
+        } else if (window.innerWidth <= 650) {
+          window.close();
+        }
+      } catch (err) {
+        if (enterModeStatusEl) {
+          enterModeStatusEl.textContent = err?.message || 'Could not enter reporting mode on the active tab.';
+          enterModeStatusEl.style.color = '#f87171';
+          enterModeStatusEl.hidden = false;
+        }
+      } finally {
+        enterModeBtn.disabled = false;
+        enterModeBtn.textContent = prevText;
+      }
+    });
+  }
   if (!toggleEl || !configEl || !tokenEl || !verifyBtn || !statusEl) return;
 
   let verifySeq = 0;
@@ -5136,6 +5314,10 @@ function initCommunityReportingSettings() {
   }
 
   function renderStatus(username, errText = '', infoText = '') {
+    const hasValidToken = Boolean(!errText && !infoText && username);
+    if (enterModeBtn) {
+      enterModeBtn.hidden = !hasValidToken;
+    }
     if (errText) {
       statusEl.textContent = errText;
       statusEl.style.color = '#f87171';

@@ -342,6 +342,240 @@ img.fvf-safe-flash {
 }
 
 /* ============================================================================
+   BATCH MISCLASSIFICATION REPORTING MODE
+   ============================================================================ */
+#fvf-report-mode-frame {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483640;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 0 2px rgba(249, 115, 22, 0.58),
+    inset 0 0 28px rgba(239, 68, 68, 0.16);
+}
+
+#fvf-report-mode-embers {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 2147483641;
+  pointer-events: none;
+}
+
+.fvf-report-mode-hover-outline {
+  position: fixed;
+  z-index: 2147483643;
+  pointer-events: none;
+  border: 2px dashed rgba(251, 146, 60, 0.96);
+  background: rgba(251, 146, 60, 0.1);
+  border-radius: 8px;
+  box-sizing: border-box;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.55);
+}
+
+.fvf-report-mode-hover-outline.is-ambiguous {
+  border-style: solid;
+  border-color: rgba(250, 204, 21, 0.98);
+  background: rgba(250, 204, 21, 0.12);
+}
+
+.fvf-report-mode-candidate-tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.85);
+  font: 700 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.fvf-report-mode-overlay {
+  position: fixed;
+  z-index: 2147483642;
+  pointer-events: none;
+  box-sizing: border-box;
+  border-radius: 8px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.fvf-report-mode-overlay.is-ai {
+  background: rgba(239, 68, 68, 0.5);
+  border: 2px solid rgba(254, 202, 202, 0.96);
+  box-shadow: inset 0 0 18px rgba(185, 28, 28, 0.35);
+}
+
+.fvf-report-mode-overlay.is-authentic {
+  background: rgba(16, 185, 129, 0.5);
+  border: 2px solid rgba(167, 243, 208, 0.96);
+  box-shadow: inset 0 0 18px rgba(4, 120, 87, 0.35);
+}
+
+.fvf-report-mode-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #ffffff;
+  font: 700 11px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  letter-spacing: 0.02em;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.fvf-report-mode-overlay.is-ai .fvf-report-mode-badge {
+  background: rgba(185, 28, 28, 0.92);
+}
+
+.fvf-report-mode-overlay.is-authentic .fvf-report-mode-badge {
+  background: rgba(4, 120, 87, 0.92);
+}
+
+#fvf-report-mode-hud {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483645;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  padding: 0;
+  border-radius: 16px;
+  background: rgba(10, 14, 24, 0.94);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(249, 115, 22, 0.45);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: #f8fafc;
+  font: 500 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  width: min(860px, calc(100vw - 28px));
+  box-sizing: border-box;
+  overflow: hidden;
+  user-select: none;
+}
+
+.fvf-report-mode-left {
+  flex: 2 1 0%;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 14px 18px 14px 38px;
+  text-align: center;
+}
+
+.fvf-report-mode-close-x {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.fvf-report-mode-close-x:hover {
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.fvf-report-mode-instructions-primary {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fed7aa;
+}
+
+.fvf-report-mode-instructions-secondary {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.fvf-report-mode-right {
+  flex: 1 1 0%;
+  min-width: 0;
+  border-left: 1px solid rgba(249, 115, 22, 0.34);
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 12px;
+  padding: 10px 12px;
+}
+
+.fvf-report-mode-counters {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 2px;
+  flex: 0 0 auto;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.fvf-report-mode-count {
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.fvf-report-mode-count.is-ai {
+  color: #fca5a5;
+}
+
+.fvf-report-mode-count.is-authentic {
+  color: #6ee7b7;
+}
+
+.fvf-report-mode-submit-btn {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 60px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 146, 60, 0.68);
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  color: #ffffff;
+  font: 700 16px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  transition: transform 0.1s ease, filter 0.12s ease, opacity 0.12s ease;
+}
+
+.fvf-report-mode-submit-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.fvf-report-mode-submit-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.fvf-report-mode-submit-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* ============================================================================
    OPT-IN COMMUNITY MISCLASSIFICATION REPORT MODAL
    ============================================================================ */
 
@@ -385,6 +619,12 @@ img.fvf-safe-flash {
   line-height: 1.45;
   text-align: left;
   transition: max-width 0.18s ease, width 0.18s ease, height 0.18s ease, padding 0.18s ease, box-shadow 0.18s ease;
+}
+
+.fvf-report-modal.is-picker-multirow {
+  width: min(820px, calc(100vw - 32px));
+  max-width: 820px;
+  height: min(580px, 88vh);
 }
 
 .fvf-report-modal.is-minimized {
@@ -551,6 +791,7 @@ img.fvf-safe-flash {
 }
 
 #fvf-community-report-backdrop img,
+#fvf-report-mode-picker-backdrop img,
 .fvf-report-preview-img {
   filter: none !important;
   animation: none !important;
@@ -646,9 +887,11 @@ img.fvf-safe-flash {
 .fvf-report-picker-wrap {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overflow: hidden;
 }
 
 .fvf-report-picker-subtitle {
@@ -661,12 +904,33 @@ img.fvf-safe-flash {
 .fvf-report-picker-list {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
+  min-width: 0;
+  overflow: hidden;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-  align-content: center;
-  justify-content: center;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.fvf-report-picker-list[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.fvf-report-picker-list[data-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.fvf-report-picker-list[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.fvf-report-picker-list[data-count="5"],
+.fvf-report-picker-list[data-count="6"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
 }
 
 .fvf-report-picker-card {
@@ -681,7 +945,11 @@ img.fvf-safe-flash {
   text-align: left;
   cursor: pointer;
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
-  height: 195px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   box-sizing: border-box;
 }
 
@@ -697,6 +965,7 @@ img.fvf-safe-flash {
   justify-content: space-between;
   gap: 6px;
   flex: 0 0 auto;
+  min-width: 0;
 }
 
 .fvf-report-picker-state {
@@ -714,6 +983,8 @@ img.fvf-safe-flash {
 
 .fvf-report-picker-body {
   flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   display: flex;
   align-items: center;
@@ -722,12 +993,18 @@ img.fvf-safe-flash {
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.03);
   padding: 6px;
+  box-sizing: border-box;
 }
 
 .fvf-report-picker-thumb {
+  width: 100%;
+  height: 100%;
   max-width: 100%;
   max-height: 100%;
+  min-width: 0;
+  min-height: 0;
   object-fit: contain;
+  display: block;
   border-radius: 4px;
 }
 

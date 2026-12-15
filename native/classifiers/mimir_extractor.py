@@ -16,6 +16,7 @@ import math
 import os
 import re
 import sys
+import zlib
 
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -121,6 +122,36 @@ MIMIR03_STYLO_COLS: Tuple[str, ...] = (
 
 MIMIR03_TAB_COLS: Tuple[str, ...] = MIMIR03_LM_COLS + MIMIR03_STYLO_COLS
 
+MIMIR04_EXTRA_COLS: Tuple[str, ...] = (
+    "stat_zlib_ratio",
+    "stat_zlib_sent_cv",
+    "stat_char_entropy",
+    "stat_bigram_repeat_ratio",
+    "stat_trigram_repeat_ratio",
+    "stat_sent_opener_diversity",
+    "stat_antithesis_density",
+    "stat_colon_leadin_density",
+    "stat_quote_paren_ratio",
+    "stat_short_sent_frac",
+)
+MIMIR04_TAB_COLS: Tuple[str, ...] = MIMIR03_STYLO_COLS + MIMIR04_EXTRA_COLS  # 42 features, <1ms CPU, 0 MB weights
+
+_RE_MD_FENCE = re.compile(r"```[A-Za-z0-9_+-]*\n?|```")
+_RE_MD_HEADING = re.compile(r"(?m)^\s{0,3}#{1,6}\s+")
+_RE_MD_BOLD_ITALIC = re.compile(r"(\*\*|__)(.*?)\1|(\*|_)(.*?)\3")
+_RE_MD_INLINE_CODE = re.compile(r"`([^`]+)`")
+_RE_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_RE_MD_BULLET = re.compile(r"(?m)^\s*[-*+•]\s+")
+_RE_ANTITHESIS = re.compile(
+    r"\b(?:not\s+(?:just|only|merely)\b[^.?!]{1,80}\bbut\b|rather\s+than\b|instead\s+of\b|"
+    r"more\s+than\s+just\b|it(?:'s|\s+is)\s+not\s+about\b[^.?!]{1,80}\bit(?:'s|\s+is)\s+about\b|"
+    r"what\s+matters\s+is\b|the\s+real\s+question\s+is\b)",
+    re.IGNORECASE,
+)
+_RE_COLON_LEADIN = re.compile(
+    r"(?:^|\n)\s*(?:\d{1,2}\.\s+[A-Z][^.\n:]{2,55}[.:]|[A-Z][A-Za-z0-9\s/-]{1,35}:\s)"
+)
+
 
 def sanitize_text(text: str) -> str:
     """Normalize raw text and remove detokenizer artifacts."""
@@ -139,6 +170,22 @@ def sanitize_text(text: str) -> str:
     t = _RE_DOLLAR_NUM.sub(r"$\1", t)
     t = _RE_HASH_NUM.sub(r"#\1", t)
     t = _RE_DOUBLE_QUOTES.sub(r'"\1"', t)
+    t = _RE_MULTI_SPACE.sub(" ", t)
+    t = _RE_MULTI_NEWLINE.sub("\n\n", t)
+    return t.strip()
+
+
+def strip_markdown_to_browser_text(text: str) -> str:
+    """Convert raw markdown chat/LLM output into flat DOM-like plain text for symmetric training."""
+    if not text:
+        return ""
+    t = _RE_MD_FENCE.sub("", text)
+    t = _RE_MD_HEADING.sub("", t)
+    for _ in range(2):
+        t = _RE_MD_BOLD_ITALIC.sub(lambda m: m.group(2) if m.group(2) is not None else (m.group(4) or ""), t)
+    t = _RE_MD_INLINE_CODE.sub(r"\1", t)
+    t = _RE_MD_LINK.sub(r"\1", t)
+    t = _RE_MD_BULLET.sub("", t)
     t = _RE_MULTI_SPACE.sub(" ", t)
     t = _RE_MULTI_NEWLINE.sub("\n\n", t)
     return t.strip()
@@ -822,6 +869,110 @@ def extract_mimir03_tab_vector(
     merged = {**lm_d, **st_d}
     vec = np.zeros(len(MIMIR03_TAB_COLS), dtype=np.float32)
     for i, col in enumerate(MIMIR03_TAB_COLS):
+        val = merged.get(col, 0.0)
+        if val is None:
+            continue
+        fval = float(val)
+        if not math.isfinite(fval):
+            continue
+        vec[i] = float(np.clip(fval, -1e4, 1e4))
+    return vec
+
+
+def extract_mimir04_extra_features(
+    text: str,
+    words: Optional[List[str]] = None,
+    sentences: Optional[List[str]] = None,
+) -> Dict[str, float]:
+    """Compute 10 universal 0ms statistical, compression, and discourse signals (no GPT-2 bias)."""
+    raw = text.strip()
+    if not raw:
+        return {col: 0.0 for col in MIMIR04_EXTRA_COLS}
+
+    raw_bytes = raw.encode("utf-8", errors="ignore")
+    n_bytes = max(len(raw_bytes), 1)
+    zlib_ratio = float(len(zlib.compress(raw_bytes, level=6)) / n_bytes)
+
+    sents = sentences if sentences is not None else ([s.strip() for s in _SENTENCE_RE.split(raw) if s.strip()] or [raw])
+    sent_ratios = []
+    for s in sents:
+        sb = s.encode("utf-8", errors="ignore")
+        if len(sb) >= 25:
+            sent_ratios.append(len(zlib.compress(sb, level=6)) / float(len(sb)))
+    if len(sent_ratios) > 1:
+        sr_arr = np.asarray(sent_ratios, dtype=np.float32)
+        zlib_sent_cv = float(np.std(sr_arr) / max(float(np.mean(sr_arr)), 1e-4))
+    else:
+        zlib_sent_cv = 0.0
+
+    ch_counts = Counter(raw)
+    n_chars = max(len(raw), 1)
+    char_entropy = 0.0
+    for c_cnt in ch_counts.values():
+        p_c = c_cnt / float(n_chars)
+        if p_c > 0.0:
+            char_entropy -= p_c * math.log2(p_c)
+
+    w_list = words if words is not None else [m.group(0).lower() for m in _WORD_RE.finditer(raw)]
+    if len(w_list) >= 4:
+        bigrams = list(zip(w_list[:-1], w_list[1:]))
+        bigram_repeat_ratio = float(1.0 - (len(set(bigrams)) / float(len(bigrams))))
+    else:
+        bigram_repeat_ratio = 0.0
+
+    if len(w_list) >= 5:
+        trigrams = list(zip(w_list[:-2], w_list[1:-1], w_list[2:]))
+        trigram_repeat_ratio = float(1.0 - (len(set(trigrams)) / float(len(trigrams))))
+    else:
+        trigram_repeat_ratio = 0.0
+
+    n_sents = max(len(sents), 1)
+    openers = []
+    short_sents = 0
+    for s in sents:
+        sw = _WORD_RE.findall(s.lower())
+        if sw:
+            openers.append(tuple(sw[:2]))
+            if len(sw) < 8:
+                short_sents += 1
+    sent_opener_diversity = float(len(set(openers)) / float(max(len(openers), 1)))
+    short_sent_frac = float(short_sents / float(n_sents))
+
+    antithesis_hits = len(_RE_ANTITHESIS.findall(raw))
+    antithesis_density = float(antithesis_hits / float(n_sents))
+
+    lines = [ln for ln in raw.splitlines() if ln.strip()]
+    leadin_hits = len(_RE_COLON_LEADIN.findall(raw))
+    colon_leadin_density = float(leadin_hits / float(max(len(lines), n_sents)))
+
+    qp_count = raw.count('"') + raw.count("'") + raw.count("\u201c") + raw.count("\u201d") + raw.count("(") + raw.count(")")
+    quote_paren_ratio = float(qp_count / float(n_chars))
+
+    return {
+        "stat_zlib_ratio": zlib_ratio,
+        "stat_zlib_sent_cv": zlib_sent_cv,
+        "stat_char_entropy": float(char_entropy),
+        "stat_bigram_repeat_ratio": bigram_repeat_ratio,
+        "stat_trigram_repeat_ratio": trigram_repeat_ratio,
+        "stat_sent_opener_diversity": sent_opener_diversity,
+        "stat_antithesis_density": antithesis_density,
+        "stat_colon_leadin_density": colon_leadin_density,
+        "stat_quote_paren_ratio": quote_paren_ratio,
+        "stat_short_sent_frac": short_sent_frac,
+    }
+
+
+def extract_mimir04_tab_vector(
+    text: str,
+    sty_feats: Optional[Dict[str, float]] = None,
+) -> np.ndarray:
+    """Return a clean finite 42-d float32 vector (32 stylometrics + 10 universal LLM-agnostic signals)."""
+    raw = text.strip()
+    st_d = sty_feats if sty_feats is not None else extract_stylometric_features(raw)
+    ex_d = extract_mimir04_extra_features(raw)
+    merged = {**st_d, **ex_d}
+    vec = np.zeros(len(MIMIR04_TAB_COLS), dtype=np.float32)
+    for i, col in enumerate(MIMIR04_TAB_COLS):
         val = merged.get(col, 0.0)
         if val is None:
             continue

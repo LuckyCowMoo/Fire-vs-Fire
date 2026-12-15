@@ -3,7 +3,7 @@
   "repository": "LuckyCowMoo/Fire-vs-Fire",
   "branch": "FVF-clean",
   "author": "LuckyCowMoo",
-  "updated_at": "2026-12-13T02:23:00Z",
+  "updated_at": "2026-12-15T07:18:00Z",
   "models": [
     {
       "id": "fvf_heimdall02",
@@ -217,6 +217,64 @@
       "ram_size": "450 MB VRAM / RAM"
     },
     {
+      "id": "fvf_mimir_04_b",
+      "name": "FvF Mímir 4",
+      "version": "4.0.0",
+      "modality": "text",
+      "status": "available",
+      "is_ai_detector": true,
+      "category_name": "FvF Mímir 4",
+      "label": "AI text",
+      "default_threshold": 0.5,
+      "default_color": "#FF6218",
+      "size_mb": 1008.7,
+      "architecture": "DeBERTa-v3-large (Last-4-Layer + Attn/Mean/Max Pool) + 42-d 0ms LLM-Agnostic Forensics (MatMulNBits INT8 ONNX)",
+      "tagline": "Cross-LLM Generalist AI Text Classifier",
+      "description": "Next-generation cross-LLM AI text detector built on DeBERTa-v3-large and 42 LLM-agnostic statistical/stylometric signals (no GPT-2 bias). Trained on 118,925 balanced in-the-wild samples across Claude, Gemini, DeepSeek, Qwen, Grok, Llama, Mistral, and OpenAI (0.9940 AUC & 0.67% Human FPR@0.75 on unseen frontier benchmarks).",
+      "files": [
+        {
+          "type": "classifier_py",
+          "relative_path": "native/classifiers/fvf_mimir_04_b_classifier.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_mimir_04_b_classifier.py",
+          "required": true
+        },
+        {
+          "type": "support_py",
+          "relative_path": "native/classifiers/mimir_extractor.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/mimir_extractor.py",
+          "required": true
+        },
+        {
+          "type": "meta_json",
+          "relative_path": "native/classifiers/fvf_mimir_04_b_meta.json",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_mimir_04_b_meta.json",
+          "required": true
+        },
+        {
+          "type": "tokenizer_json",
+          "relative_path": "native/classifiers/mimir_04_tokenizer/tokenizer.json",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/mimir_04_tokenizer/tokenizer.json",
+          "required": true
+        },
+        {
+          "type": "tokenizer_config",
+          "relative_path": "native/classifiers/mimir_04_tokenizer/tokenizer_config.json",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/mimir_04_tokenizer/tokenizer_config.json",
+          "required": true
+        },
+        {
+          "type": "weights_onnx_int8",
+          "relative_path": "native/classifiers/fvf_mimir_04_b_int8.onnx",
+          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_mimir_04_b_int8.onnx",
+          "fallback_url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_mimir_04_b_int8.onnx",
+          "required": true
+        }
+      ],
+      "download_size": "1009 MB",
+      "ram_size": "1.2 GB RAM",
+      "recommended": true
+    },
+    {
       "id": "fvf_mimir_03_b",
       "name": "FvF Mímir 3",
       "version": "3.0.0",
@@ -279,7 +337,7 @@
       ],
       "download_size": "260 MB",
       "ram_size": "380 MB RAM",
-      "recommended": true
+      "recommended": false
     },
     {
       "id": "fvf_mimir_02",

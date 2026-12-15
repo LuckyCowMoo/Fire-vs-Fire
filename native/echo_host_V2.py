@@ -1374,9 +1374,14 @@ def _normalize_ensembles(model_config: Dict[str, Any], modality: str) -> List[Di
         default_clfs = ['fvf_heimdall04_b'] if has_04b else ['fvf_heimdall04']
     else:
         reg = get_registry()
-        c03 = reg.get_classifier('fvf_mimir_03_b', lazy_load=True)
-        has_03 = c03 is not None and callable(getattr(c03, '_find_checkpoint', None)) and c03._find_checkpoint() is not None
-        default_clfs = ['fvf_mimir_03_b'] if has_03 else ['fvf_mimir_02']
+        c04t = reg.get_classifier('fvf_mimir_04_b', lazy_load=True)
+        has_04t = c04t is not None and callable(getattr(c04t, '_find_checkpoint', None)) and c04t._find_checkpoint() is not None
+        if has_04t:
+            default_clfs = ['fvf_mimir_04_b']
+        else:
+            c03 = reg.get_classifier('fvf_mimir_03_b', lazy_load=True)
+            has_03 = c03 is not None and callable(getattr(c03, '_find_checkpoint', None)) and c03._find_checkpoint() is not None
+            default_clfs = ['fvf_mimir_03_b'] if has_03 else ['fvf_mimir_02']
     return [{
         'id': f'default_{modality}',
         'classifiers': default_clfs,

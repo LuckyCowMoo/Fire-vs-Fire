@@ -286,6 +286,11 @@ class ModelRegistry:
         "fvf_mimir_03_b": "fvf_mimir_03_b",
         "fvf_mimir03_b": "fvf_mimir_03_b",
         "fvf_mimir03b": "fvf_mimir_03_b",
+        "fvf_mimir_04": "fvf_mimir_04_b",
+        "fvf_mimir04": "fvf_mimir_04_b",
+        "fvf_mimir_04_b": "fvf_mimir_04_b",
+        "fvf_mimir04_b": "fvf_mimir_04_b",
+        "fvf_mimir04b": "fvf_mimir_04_b",
     }
 
     def _resolve_classifier_id(self, classifier_id: str) -> Optional[str]:

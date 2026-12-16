@@ -3,7 +3,7 @@
   "repository": "LuckyCowMoo/Fire-vs-Fire",
   "branch": "FVF-clean",
   "author": "LuckyCowMoo",
-  "updated_at": "2026-12-06T16:50:07Z",
+  "updated_at": "2026-12-15T07:18:00Z",
   "models": [
     {
       "id": "fvf_heimdall02",
@@ -115,20 +115,20 @@
     },
     {
       "id": "fvf_heimdall04_b",
-      "name": "FvF Heimdall 4.2",
-      "version": "4.2.0",
+      "name": "FvF Heimdall 4.3",
+      "version": "4.3.0",
       "modality": "image",
       "status": "available",
       "recommended": true,
       "is_ai_detector": true,
-      "category_name": "FvF Heimdall 4.2",
+      "category_name": "FvF Heimdall 4.3",
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF0055",
       "size_mb": 116.2,
       "architecture": "Quad-Stream 24-Ch FFT + ForensicNeXt + Intrinsic Structural Grouping + AFPL Loss",
       "tagline": "Calibrated Anti-False-Positive AI Detector",
-      "description": "FvF Heimdall 4.2 (v4.2.0, Epoch 12) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and community misclassification reports. Achieves 98.79% AUC, 95.59% balanced accuracy, and 2.56% FPR on the 3,929-image unseen pro-photo holdout @ 75% threshold. Runs INT8 ONNX-first with automatic PyTorch fallback.",
+      "description": "FvF Heimdall 4.3 (v4.3.0, Epoch 13) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and 590 cumulative community misclassification reports. Achieves 98.86% AUC, 95.51% balanced accuracy, and 3.27% FPR on the 3,929-image unseen pro-photo holdout @ 75% threshold (100% on approved community reports). Runs INT8 ONNX-first with Hexagon NPU QDQ and automatic PyTorch fallback.",
       "files": [
         {
           "type": "classifier_py",
@@ -217,6 +217,64 @@
       "ram_size": "450 MB VRAM / RAM"
     },
     {
+      "id": "fvf_mimir_04_b",
+      "name": "FvF Mímir 4",
+      "version": "4.0.0",
+      "modality": "text",
+      "status": "available",
+      "is_ai_detector": true,
+      "category_name": "FvF Mímir 4",
+      "label": "AI text",
+      "default_threshold": 0.5,
+      "default_color": "#FF6218",
+      "size_mb": 1008.7,
+      "architecture": "DeBERTa-v3-large (Last-4-Layer + Attn/Mean/Max Pool) + 42-d 0ms LLM-Agnostic Forensics (MatMulNBits INT8 ONNX)",
+      "tagline": "Cross-LLM Generalist AI Text Classifier",
+      "description": "Next-generation cross-LLM AI text detector built on DeBERTa-v3-large and 42 LLM-agnostic statistical/stylometric signals (no GPT-2 bias). Trained on 118,925 balanced in-the-wild samples across Claude, Gemini, DeepSeek, Qwen, Grok, Llama, Mistral, and OpenAI (0.9940 AUC & 0.67% Human FPR@0.75 on unseen frontier benchmarks).",
+      "files": [
+        {
+          "type": "classifier_py",
+          "relative_path": "native/classifiers/fvf_mimir_04_b_classifier.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_mimir_04_b_classifier.py",
+          "required": true
+        },
+        {
+          "type": "support_py",
+          "relative_path": "native/classifiers/mimir_extractor.py",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/mimir_extractor.py",
+          "required": true
+        },
+        {
+          "type": "meta_json",
+          "relative_path": "native/classifiers/fvf_mimir_04_b_meta.json",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/fvf_mimir_04_b_meta.json",
+          "required": true
+        },
+        {
+          "type": "tokenizer_json",
+          "relative_path": "native/classifiers/mimir_04_tokenizer/tokenizer.json",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/mimir_04_tokenizer/tokenizer.json",
+          "required": true
+        },
+        {
+          "type": "tokenizer_config",
+          "relative_path": "native/classifiers/mimir_04_tokenizer/tokenizer_config.json",
+          "url": "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/classifiers/mimir_04_tokenizer/tokenizer_config.json",
+          "required": true
+        },
+        {
+          "type": "weights_onnx_int8",
+          "relative_path": "native/classifiers/fvf_mimir_04_b_int8.onnx",
+          "url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_mimir_04_b_int8.onnx",
+          "fallback_url": "https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/fvf_mimir_04_b_int8.onnx",
+          "required": true
+        }
+      ],
+      "download_size": "1009 MB",
+      "ram_size": "1.2 GB RAM",
+      "recommended": true
+    },
+    {
       "id": "fvf_mimir_03_b",
       "name": "FvF Mímir 3",
       "version": "3.0.0",
@@ -279,7 +337,7 @@
       ],
       "download_size": "260 MB",
       "ram_size": "380 MB RAM",
-      "recommended": true
+      "recommended": false
     },
     {
       "id": "fvf_mimir_02",
@@ -388,8 +446,8 @@
       "ram_size": "500 MB RAM"
     }
   ],
-  "extension_version": "0.1.8",
-  "host_version": "2.5.0",
+  "extension_version": "1.13",
+  "host_version": "2.5.1",
   "release_notes": "FvF v2.5.0: Native Windows ARM64 + Qualcomm Hexagon NPU support (101.3 MB A16W8 static-QDQ model with one-time NPU optimization during install, pure-NumPy 24-ch forensics, isolated Bellows x64 training engine with NPU-ready exports); non-ARM platforms unchanged.",
   "host_files": [
     "install APPLE FireVsFire-NativeHost.command",

@@ -6,7 +6,6 @@
     "allowed_origins":  [
                             "chrome-extension://edenejcphnkefnicbnfgeidiihhbiiaa/",
                             "chrome-extension://cmdmojmleokgadmlmanljfnodkklfjdh/",
-                            "chrome-extension://fgnohkfpjoljnhbhifhaogknkddfhhgj/",
-                            "chrome-extension://pkpagdjbmcbpakhkfkbiddhammkklcfb/"
+                            "chrome-extension://fgnohkfpjoljnhbhifhaogknkddfhhgj/"
                         ]
 }

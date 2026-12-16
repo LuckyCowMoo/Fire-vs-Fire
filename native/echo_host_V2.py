@@ -1374,9 +1374,14 @@ def _normalize_ensembles(model_config: Dict[str, Any], modality: str) -> List[Di
         default_clfs = ['fvf_heimdall04_b'] if has_04b else ['fvf_heimdall04']
     else:
         reg = get_registry()
-        c03 = reg.get_classifier('fvf_mimir_03_b', lazy_load=True)
-        has_03 = c03 is not None and callable(getattr(c03, '_find_checkpoint', None)) and c03._find_checkpoint() is not None
-        default_clfs = ['fvf_mimir_03_b'] if has_03 else ['fvf_mimir_02']
+        c04t = reg.get_classifier('fvf_mimir_04_b', lazy_load=True)
+        has_04t = c04t is not None and callable(getattr(c04t, '_find_checkpoint', None)) and c04t._find_checkpoint() is not None
+        if has_04t:
+            default_clfs = ['fvf_mimir_04_b']
+        else:
+            c03 = reg.get_classifier('fvf_mimir_03_b', lazy_load=True)
+            has_03 = c03 is not None and callable(getattr(c03, '_find_checkpoint', None)) and c03._find_checkpoint() is not None
+            default_clfs = ['fvf_mimir_03_b'] if has_03 else ['fvf_mimir_02']
     return [{
         'id': f'default_{modality}',
         'classifiers': default_clfs,
@@ -1422,7 +1427,7 @@ def list_models(
 # Catalog & Release-Diff Updater Helpers
 # ============================================================================
 
-HOST_VERSION = "2.5.0"
+HOST_VERSION = "2.5.1"
 GITHUB_RELEASE_LATEST_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases/latest"
 GITHUB_RELEASES_API = "https://api.github.com/repos/LuckyCowMoo/Fire-vs-Fire/releases"
 OFFICIAL_CATALOG_URL = "https://raw.githubusercontent.com/LuckyCowMoo/Fire-vs-Fire/FVF-clean/native/official_models.json"
@@ -3647,7 +3652,7 @@ def get_system_resource_pressure() -> Dict[str, Any]:
     return result
 
 
-def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
+def get_system_power_status(request_id: Optional[str] = None, check_vram: bool = True) -> Dict[str, Any]:
     """Detect whether host is plugged in, battery percentage, charging status, and VRAM/memory pressure."""
     is_plugged = True
     has_battery = False
@@ -3711,7 +3716,7 @@ def get_system_power_status(request_id: Optional[str] = None) -> Dict[str, Any]:
     except Exception as e:
         log(f"Error querying power status: {e}")
 
-    pressure = get_system_resource_pressure()
+    pressure = get_system_resource_pressure() if check_vram else {}
 
     resp: Dict[str, Any] = {
         'ok': True,
@@ -3900,7 +3905,17 @@ def main() -> None:
 
             elif mtype == 'getPowerStatus':
                 req_id = msg.get('requestId')
-                send_message(get_system_power_status(req_id))
+                chk_vram = bool(msg.get('checkVram', True))
+                def _run_power_status(rid=req_id, cvram=chk_vram):
+                    try:
+                        send_message(get_system_power_status(rid, check_vram=cvram))
+                    except Exception as exc:
+                        log(f"[Power] Unhandled getPowerStatus error: {exc}")
+                        err_resp = {'ok': False, 'error': str(exc)}
+                        if rid:
+                            err_resp['requestId'] = rid
+                        send_message(err_resp)
+                threading.Thread(target=_run_power_status, daemon=True).start()
                 continue
 
             elif mtype == 'downloadOfficialModel':

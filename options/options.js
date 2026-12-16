@@ -1,3 +1,6 @@
+(function () {
+  'use strict';
+
 /* global browser, chrome, FVFVisualEffects, FVFEnsembles */
 const ext = typeof browser !== 'undefined' ? browser : chrome;
 const VE = globalThis.FVFVisualEffects;
@@ -582,6 +585,41 @@ function spawnParticlesBehindComponent(element, options = {}) {
   }
 }
 
+let cachedSmokePuffSprites = null;
+
+function getSmokePuffSprites() {
+  if (cachedSmokePuffSprites) return cachedSmokePuffSprites;
+  const sprites = [];
+  const shades = [52, 66, 80, 94, 108, 122, 134, 146];
+  const size = 48;
+  const half = size / 2;
+  for (let i = 0; i < shades.length; i += 1) {
+    const g = shades[i];
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(half * 0.92, half * 0.9, 0, half, half, half);
+      grad.addColorStop(0, `rgba(${g}, ${g}, ${g + 4}, 0.92)`);
+      grad.addColorStop(0.35, `rgba(${Math.max(18, g - 16)}, ${Math.max(18, g - 16)}, ${Math.max(20, g - 12)}, 0.62)`);
+      grad.addColorStop(0.68, `rgba(${Math.max(14, g - 34)}, ${Math.max(14, g - 34)}, ${Math.max(16, g - 30)}, 0.24)`);
+      grad.addColorStop(1, `rgba(${Math.max(12, g - 48)}, ${Math.max(12, g - 48)}, ${Math.max(14, g - 44)}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+    sprites.push(c);
+  }
+  cachedSmokePuffSprites = sprites;
+  return sprites;
+}
+
+function cubicBezierY(t, y1, y2) {
+  // Fast evaluation of y(t) for 1D-approximated ease envelope matching CSS cubic-bezier feel
+  const inv = 1 - t;
+  return 3 * inv * inv * t * y1 + 3 * inv * t * t * y2 + t * t * t;
+}
+
 function spawnSmokeBehindComponent(element, options = {}) {
   const targetLayer = particleBackLayerEl || particleLayerEl;
   if (shouldSkipOptionParticles() || !targetLayer || !element || !element.getBoundingClientRect) return;
@@ -591,29 +629,32 @@ function spawnSmokeBehindComponent(element, options = {}) {
     return;
   }
 
-  const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
-    ? targetLayer.getBoundingClientRect()
-    : { left: 0, top: 0 };
-  const originLeft = Number.isFinite(layerRect.left) ? layerRect.left : 0;
-  const originTop = Number.isFinite(layerRect.top) ? layerRect.top : 0;
-
   const isMaster = Boolean(
     options.isMaster ||
     (element.classList && element.classList.contains('master-capsule-switch')) ||
     (element.querySelector && element.querySelector('#enabled'))
   );
+
+  const padX = isMaster ? 105 : 75;
+  const padTop = isMaster ? 140 : 105;
+  const padBottom = isMaster ? 45 : 30;
+  const bundle = createLocalEffectCanvas(element, targetLayer, { padX, padTop, padBottom });
+  if (!bundle) return;
+
+  const { canvas, ctx, width, height, elRect } = bundle;
+  const puffSprites = getSmokePuffSprites();
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
   const halfW = Math.max(1, rect.width / 2);
   const halfH = Math.max(1, rect.height / 2);
   let maxDurMs = 0;
 
-  // Combined Snuffed Embers & Ash + Subtle Charcoal Haze with varied dark-to-ash cloud shading
   const ashCloudCount = isMaster ? 22 : 10;
   const hazeCloudCount = isMaster ? 12 : 5;
   const emberCount = isMaster ? 14 : 5;
   const totalCount = ashCloudCount + hazeCloudCount + emberCount;
   const sparkColors = options.colors ?? getParticleColorsForElement(element);
+  const particles = [];
 
   for (let i = 0; i < totalCount; i += 1) {
     const px = rect.left + Math.random() * rect.width;
@@ -639,75 +680,155 @@ function spawnSmokeBehindComponent(element, options = {}) {
     const pushX = nx * speed + (Math.random() - 0.5) * (isMaster ? 6 : 4);
     const pushY = ny * (speed * 0.36);
 
-    const dur = isHaze
+    const durSec = isHaze
       ? (isMaster ? 1.15 + Math.random() * 0.55 : 1.0 + Math.random() * 0.5)
       : (isMaster ? 0.88 + Math.random() * 0.5 : 0.76 + Math.random() * 0.45);
-    if (dur * 1000 > maxDurMs) maxDurMs = dur * 1000;
+    if (durSec * 1000 > maxDurMs) maxDurMs = durSec * 1000;
 
     const rise = isHaze
       ? (isMaster ? 46 + Math.random() * 44 : 36 + Math.random() * 30)
       : (isMaster ? 54 + Math.random() * 52 : 42 + Math.random() * 38);
     const drift = (Math.random() - 0.5) * (isMaster ? 44 : 32);
 
-    const particle = document.createElement('span');
+    const localX = elRect.x + (px - rect.left);
+    const localY = elRect.y + (py - rect.top);
 
     if (isEmber) {
-      particle.className = 'particle particle--smoke particle--smoke-ember';
       const w = (isMaster ? 3.2 : 2.4) + Math.random() * (isMaster ? 3.2 : 2.4);
-      particle.style.width = `${w.toFixed(1)}px`;
-      particle.style.height = `${(w * 1.4).toFixed(1)}px`;
       const sparkColor = pickParticleColor({ colors: sparkColors });
-      particle.style.background = sparkColor;
-      particle.style.boxShadow = `0 0 ${isMaster ? 7 : 5}px ${sparkColor}`;
-      particle.style.setProperty('--op0', '0.95');
-      particle.style.setProperty('--op1', '0.72');
+      const sparkRgb = parseCssColorToRgb(sparkColor) || { r: 255, g: 120, b: 40 };
+      particles.push({
+        kind: 'ember',
+        x0: localX,
+        y0: localY,
+        w,
+        h: w * 1.4,
+        rgb: sparkRgb,
+        pushX,
+        pushY,
+        drift,
+        rise,
+        durSec
+      });
     } else if (isHaze) {
-      particle.className = 'particle particle--smoke';
       const size = (isMaster ? 20 : 15) + Math.random() * (isMaster ? 14 : 10);
-      particle.style.width = `${size.toFixed(1)}px`;
-      particle.style.height = `${(size * (0.9 + Math.random() * 0.22)).toFixed(1)}px`;
-      const g = 60 + Math.floor(Math.random() * 65);
-      particle.style.background = `radial-gradient(circle at 42% 40%, rgba(${g}, ${g}, ${g + 4}, 0.88) 0%, rgba(${Math.max(20, g - 30)}, ${Math.max(20, g - 30)}, ${Math.max(24, g - 26)}, 0.42) 55%, rgba(30, 30, 34, 0) 100%)`;
-      particle.style.filter = `blur(${isMaster ? 7.5 : 6.5}px)`;
-      particle.style.setProperty('--s0', '0.7');
-      particle.style.setProperty('--s1', isMaster ? '2.4' : '2.1');
-      particle.style.setProperty('--op0', isMaster ? '0.42' : '0.32');
-      particle.style.setProperty('--op1', isMaster ? '0.32' : '0.24');
-      particle.style.setProperty('--rot', `${((Math.random() - 0.5) * 60).toFixed(1)}deg`);
+      const spriteIdx = Math.min(puffSprites.length - 1, Math.floor((0.15 + Math.random() * 0.6) * puffSprites.length));
+      particles.push({
+        kind: 'cloud',
+        x0: localX,
+        y0: localY,
+        w: size,
+        h: size * (0.9 + Math.random() * 0.22),
+        sprite: puffSprites[spriteIdx],
+        s0: 0.7,
+        s1: isMaster ? 2.4 : 2.1,
+        op0: isMaster ? 0.42 : 0.32,
+        op1: isMaster ? 0.32 : 0.24,
+        rot: ((Math.random() - 0.5) * 60 * Math.PI) / 180,
+        pushX,
+        pushY,
+        drift,
+        rise,
+        durSec
+      });
     } else {
-      particle.className = 'particle particle--smoke';
       const size = (isMaster ? 9 : 7) + Math.random() * (isMaster ? 9 : 7);
-      particle.style.width = `${size.toFixed(1)}px`;
-      particle.style.height = `${(size * (0.9 + Math.random() * 0.25)).toFixed(1)}px`;
-      // Broad darkness variation from deep soot-charcoal (~48) to medium ash (~148)
-      const g = Math.random() < 0.45
-        ? (48 + Math.floor(Math.random() * 44))
-        : (92 + Math.floor(Math.random() * 56));
-      particle.style.background = `radial-gradient(circle at 42% 40%, rgba(${g}, ${g}, ${g + 4}, 0.92) 0%, rgba(${Math.max(18, g - 34)}, ${Math.max(18, g - 34)}, ${Math.max(20, g - 30)}, 0.46) 55%, rgba(${Math.max(12, g - 55)}, ${Math.max(12, g - 55)}, ${Math.max(15, g - 50)}, 0) 100%)`;
-      particle.style.filter = `blur(${isMaster ? 3.5 : 3}px)`;
-      particle.style.setProperty('--s0', '0.55');
-      particle.style.setProperty('--s1', isMaster ? '2.25' : '1.95');
-      particle.style.setProperty('--op0', isMaster ? '0.62' : '0.52');
-      particle.style.setProperty('--op1', isMaster ? '0.48' : '0.38');
-      particle.style.setProperty('--rot', `${((Math.random() - 0.5) * 75).toFixed(1)}deg`);
+      const darkPick = Math.random() < 0.45 ? Math.random() * 0.42 : 0.42 + Math.random() * 0.58;
+      const spriteIdx = Math.min(puffSprites.length - 1, Math.floor(darkPick * puffSprites.length));
+      particles.push({
+        kind: 'cloud',
+        x0: localX,
+        y0: localY,
+        w: size,
+        h: size * (0.9 + Math.random() * 0.25),
+        sprite: puffSprites[spriteIdx],
+        s0: 0.55,
+        s1: isMaster ? 2.25 : 1.95,
+        op0: isMaster ? 0.62 : 0.52,
+        op1: isMaster ? 0.48 : 0.38,
+        rot: ((Math.random() - 0.5) * 75 * Math.PI) / 180,
+        pushX,
+        pushY,
+        drift,
+        rise,
+        durSec
+      });
     }
-
-    particle.style.left = `${px - originLeft}px`;
-    particle.style.top = `${py - originTop}px`;
-    particle.style.setProperty('--push-x', `${pushX.toFixed(1)}px`);
-    particle.style.setProperty('--push-y', `${pushY.toFixed(1)}px`);
-    particle.style.setProperty('--tx', `${drift.toFixed(1)}px`);
-    particle.style.setProperty('--ty', `${(-rise).toFixed(1)}px`);
-    particle.style.setProperty('--smoke-dur', `${dur.toFixed(3)}s`);
-    particle.style.setProperty('--mom-dur', `${dur.toFixed(3)}s`);
-
-    targetLayer.appendChild(particle);
-    particle.addEventListener('animationend', (e) => {
-      if (e.animationName !== 'particleMomentum') particle.remove();
-    });
   }
 
   shieldComponentDuringBurst(element, maxDurMs);
+  const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  function tick(now) {
+    const elapsedSec = Math.max(0, (now - startAt) / 1000);
+    ctx.clearRect(0, 0, width, height);
+
+    let alive = 0;
+    for (let i = 0; i < particles.length; i += 1) {
+      const pt = particles[i];
+      const p = elapsedSec / pt.durSec;
+      if (p >= 1) continue;
+      alive += 1;
+
+      const momEase = cubicBezierY(p, 0.61, 1.0);
+      const riseEase = cubicBezierY(p, 0.46, 0.94);
+      const px = pt.x0 + pt.pushX * momEase + pt.drift * riseEase;
+      const py = pt.y0 + pt.pushY * momEase - pt.rise * riseEase;
+
+      if (pt.kind === 'ember') {
+        const scale = 0.95 - 0.6 * riseEase;
+        const alpha = p < 0.38 ? (0.95 - (0.23 * p) / 0.38) : Math.max(0, 0.72 * (1 - (p - 0.38) / 0.62));
+        const cool = Math.min(1, p * 1.6);
+        const lum = Math.round(76 * (1 - cool * 0.45));
+        const r = Math.round(pt.rgb.r * (1 - cool) + lum * cool);
+        const g = Math.round(pt.rgb.g * (1 - cool) + lum * cool);
+        const b = Math.round(pt.rgb.b * (1 - cool) + lum * cool);
+        const drawW = pt.w * scale;
+        const drawH = pt.h * scale;
+        const rx = Math.max(0.5, drawW * 0.5);
+        const ry = Math.max(0.7, drawH * 0.5);
+        ctx.globalAlpha = alpha;
+        if (cool < 0.85) {
+          const glowR = Math.max(4, Math.max(rx, ry) + (isMaster ? 6.5 : 4.8));
+          const grad = ctx.createRadialGradient(px, py, 0, px, py, glowR);
+          const glowAlpha = 0.52 * (1 - cool / 0.85);
+          grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${glowAlpha.toFixed(3)})`);
+          grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, ${(glowAlpha * 0.42).toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(px, py, glowR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const scale = pt.s0 + (pt.s1 - pt.s0) * riseEase;
+        const alpha = p < 0.28
+          ? pt.op0 + (pt.op1 - pt.op0) * (p / 0.28)
+          : Math.max(0, pt.op1 * (1 - (p - 0.28) / 0.72));
+        const drawW = pt.w * scale * 1.45;
+        const drawH = pt.h * scale * 1.45;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(px, py);
+        ctx.rotate(pt.rot * riseEase);
+        ctx.drawImage(pt.sprite, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+        ctx.restore();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    if (alive > 0) {
+      requestAnimationFrame(tick);
+    } else {
+      canvas.remove();
+    }
+  }
+
+  requestAnimationFrame(tick);
 }
 
 const shadowRestoreMap = new WeakMap();
@@ -924,10 +1045,10 @@ function runCandleShadowLight(element, targetLayer, opts = {}) {
     ? (document.querySelector('.popup-root') || document.body)
     : null;
   const candidates = root && typeof root.querySelectorAll === 'function'
-    ? Array.from(root.querySelectorAll('.toggle-row, .switch, .collapsible-summary, .btn, .nav-pill-btn, .other-projects-btn, .collapsible, .field-label, .style-row-header, .category-tile, .panel-heading, .advanced-section-title, .power-col-title'))
+    ? Array.from(root.querySelectorAll('.switch .capsule-track, .btn, .nav-pill-btn, .other-projects-btn, .category-tile, .power-capsule-select'))
     : [];
 
-  const neighbors = [];
+  const matched = [];
   for (const el of candidates) {
     if (!el || el === element) continue;
     if (typeof el.contains === 'function' && (el.contains(element) || element.contains(el))) continue;
@@ -944,18 +1065,19 @@ function runCandleShadowLight(element, targetLayer, opts = {}) {
     const nx = dx / dist;
     const ny = dy / dist;
     const att = Math.max(0, 1 - dist / maxRadius) ** 1.4;
-    const useDropShadow = el.classList && (
-      el.classList.contains('toggle-row') ||
-      el.classList.contains('collapsible-summary') ||
-      el.classList.contains('field-label') ||
-      el.classList.contains('style-row-header') ||
-      el.classList.contains('panel-heading') ||
-      el.classList.contains('advanced-section-title') ||
-      el.classList.contains('power-col-title')
-    );
-    acquireShadowTarget(el);
-    neighbors.push({ el, nx, ny, att, useDropShadow, rec: shadowRestoreMap.get(el) });
+    matched.push({ el, nx, ny, att, dist });
   }
+  matched.sort((a, b) => a.dist - b.dist);
+  const neighbors = matched.slice(0, 6).map((item) => {
+    acquireShadowTarget(item.el);
+    return {
+      el: item.el,
+      nx: item.nx,
+      ny: item.ny,
+      att: item.att,
+      rec: shadowRestoreMap.get(item.el)
+    };
+  });
 
   const layerRect = typeof targetLayer.getBoundingClientRect === 'function'
     ? targetLayer.getBoundingClientRect()
@@ -1004,7 +1126,7 @@ function runCandleShadowLight(element, targetLayer, opts = {}) {
     halo.style.opacity = `${Math.min(0.48 * intensity, level * 0.48).toFixed(3)}`;
     halo.style.transform = `scale(${(0.82 + 0.24 * level).toFixed(3)})`;
 
-    if (!skipElementBoxShadow) {
+    if (!skipElementBoxShadow && element.isConnected) {
       const elRec = shadowRestoreMap.get(element);
       const selfGlow = `0 0 ${(10 + 10 * level).toFixed(1)}px rgba(${lightRgb.r}, ${lightRgb.g}, ${lightRgb.b}, ${(0.44 * level).toFixed(3)})`;
       element.style.boxShadow = elRec && elRec.origBoxShadow ? `${elRec.origBoxShadow}, ${selfGlow}` : selfGlow;
@@ -1012,6 +1134,7 @@ function runCandleShadowLight(element, targetLayer, opts = {}) {
 
     for (let i = 0; i < neighbors.length; i += 1) {
       const nb = neighbors[i];
+      if (!nb.el.isConnected) continue;
       const power = level * nb.att;
       const sLen = (2 + 6 * level) * (0.65 + 0.35 * (1 - nb.att));
       const sx = (nb.nx * sLen).toFixed(1);
@@ -1022,18 +1145,8 @@ function runCandleShadowLight(element, targetLayer, opts = {}) {
       const rimY = (-nb.ny * 1.2).toFixed(1);
       const rimAlpha = Math.min(0.22, 0.22 * power).toFixed(3);
 
-      if (nb.useDropShadow) {
-        const drop = `drop-shadow(${sx}px ${sy}px ${blur}px rgba(0, 0, 0, ${shadowAlpha})) drop-shadow(${rimX}px ${rimY}px 1.5px rgba(${lightRgb.r}, ${lightRgb.g}, ${lightRgb.b}, ${rimAlpha}))`;
-        if (nb.rec) {
-          nb.rec.shadowFilter = drop;
-          applyComposedFilter(nb.el);
-        } else {
-          nb.el.style.filter = drop;
-        }
-      } else {
-        const cast = `${sx}px ${sy}px ${blur}px rgba(0, 0, 0, ${shadowAlpha}), ${rimX}px ${rimY}px 3px rgba(${lightRgb.r}, ${lightRgb.g}, ${lightRgb.b}, ${rimAlpha})`;
-        nb.el.style.boxShadow = nb.rec && nb.rec.origBoxShadow ? `${nb.rec.origBoxShadow}, ${cast}` : cast;
-      }
+      const cast = `${sx}px ${sy}px ${blur}px rgba(0, 0, 0, ${shadowAlpha}), ${rimX}px ${rimY}px 3px rgba(${lightRgb.r}, ${lightRgb.g}, ${lightRgb.b}, ${rimAlpha})`;
+      nb.el.style.boxShadow = nb.rec && nb.rec.origBoxShadow ? `${nb.rec.origBoxShadow}, ${cast}` : cast;
     }
 
     if (t < 1) {
@@ -1050,20 +1163,89 @@ function runCandleShadowLight(element, targetLayer, opts = {}) {
   requestAnimationFrame(tick);
 }
 
+let cachedHeatNoiseDataUrl = '';
+
+function getCachedHeatNoiseDataUrl() {
+  if (cachedHeatNoiseDataUrl) return cachedHeatNoiseDataUrl;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const makeGrid = (period, seed) => {
+    const grid = new Float32Array(period * period);
+    let s = (seed >>> 0) || 1;
+    for (let i = 0; i < grid.length; i += 1) {
+      s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+      grid[i] = s / 4294967296;
+    }
+    return grid;
+  };
+
+  const sampleTileable = (grid, period, u, v) => {
+    const x = u * period;
+    const y = v * period;
+    const x0 = Math.floor(x) % period;
+    const y0 = Math.floor(y) % period;
+    const x1 = (x0 + 1) % period;
+    const y1 = (y0 + 1) % period;
+    const fx = x - Math.floor(x);
+    const fy = y - Math.floor(y);
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const n00 = grid[y0 * period + x0];
+    const n10 = grid[y0 * period + x1];
+    const n01 = grid[y1 * period + x0];
+    const n11 = grid[y1 * period + x1];
+    const nx0 = n00 + (n10 - n00) * sx;
+    const nx1 = n01 + (n11 - n01) * sx;
+    return nx0 + (nx1 - nx0) * sy;
+  };
+
+  const rOct1 = makeGrid(8, 1337);
+  const rOct2 = makeGrid(16, 4242);
+  const gOct1 = makeGrid(8, 7331);
+  const gOct2 = makeGrid(16, 9876);
+
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const nr = sampleTileable(rOct1, 8, u, v) * 0.65 + sampleTileable(rOct2, 16, u, v) * 0.35;
+      const ng = sampleTileable(gOct1, 8, u, v) * 0.65 + sampleTileable(gOct2, 16, u, v) * 0.35;
+      const idx = (y * size + x) * 4;
+      d[idx] = Math.max(24, Math.min(232, Math.round(128 + (nr - 0.5) * 208)));
+      d[idx + 1] = Math.max(24, Math.min(232, Math.round(128 + (ng - 0.5) * 208)));
+      d[idx + 2] = 128;
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  cachedHeatNoiseDataUrl = canvas.toDataURL('image/png');
+  return cachedHeatNoiseDataUrl;
+}
+
 function createHeatBandFilter(defsEl, elRect, localX, boxW, bandHeight) {
+  const noiseUrl = getCachedHeatNoiseDataUrl();
+  if (!noiseUrl) return null;
   const svgNs = 'http://www.w3.org/2000/svg';
+  const xlinkNs = 'http://www.w3.org/1999/xlink';
   heatFilterSeq += 1;
   const id = `fvf-heat-band-${heatFilterSeq}`;
-  const fx = '-32';
+  const fx = '-48';
   const fy = '-32';
-  const fw = (elRect.width + 64).toFixed(1);
+  const fw = Math.max(elRect.width + 96, 400).toFixed(1);
   const fh = (elRect.height + 64).toFixed(1);
 
-  const setRegion = (node) => {
+  const setRegion = (node, heightOverride = fh) => {
     node.setAttribute('x', fx);
     node.setAttribute('y', fy);
     node.setAttribute('width', fw);
-    node.setAttribute('height', fh);
+    node.setAttribute('height', heightOverride);
   };
 
   const filter = document.createElementNS(svgNs, 'filter');
@@ -1073,14 +1255,20 @@ function createHeatBandFilter(defsEl, elRect, localX, boxW, bandHeight) {
   setRegion(filter);
   filter.setAttribute('color-interpolation-filters', 'sRGB');
 
-  const turb = document.createElementNS(svgNs, 'feTurbulence');
-  setRegion(turb);
-  turb.setAttribute('type', 'fractalNoise');
-  turb.setAttribute('baseFrequency', '0.03 0.055');
-  turb.setAttribute('numOctaves', '2');
-  turb.setAttribute('seed', String(1 + (heatFilterSeq % 31)));
-  turb.setAttribute('stitchTiles', 'stitch');
-  turb.setAttribute('result', 'noise');
+  const feImg = document.createElementNS(svgNs, 'feImage');
+  feImg.setAttribute('x', '0');
+  feImg.setAttribute('y', '0');
+  feImg.setAttribute('width', '128');
+  feImg.setAttribute('height', '128');
+  feImg.setAttribute('preserveAspectRatio', 'none');
+  feImg.setAttribute('href', noiseUrl);
+  feImg.setAttributeNS(xlinkNs, 'xlink:href', noiseUrl);
+  feImg.setAttribute('result', 'noiseTile');
+
+  const feTile = document.createElementNS(svgNs, 'feTile');
+  setRegion(feTile, (elRect.height + 160).toFixed(1));
+  feTile.setAttribute('in', 'noiseTile');
+  feTile.setAttribute('result', 'noise');
 
   const offset = document.createElementNS(svgNs, 'feOffset');
   setRegion(offset);
@@ -1132,7 +1320,8 @@ function createHeatBandFilter(defsEl, elRect, localX, boxW, bandHeight) {
   disp.setAttribute('xChannelSelector', 'R');
   disp.setAttribute('yChannelSelector', 'G');
 
-  filter.appendChild(turb);
+  filter.appendChild(feImg);
+  filter.appendChild(feTile);
   filter.appendChild(offset);
   filter.appendChild(neutral);
   filter.appendChild(maskFlood);
@@ -1141,7 +1330,7 @@ function createHeatBandFilter(defsEl, elRect, localX, boxW, bandHeight) {
   filter.appendChild(finalMap);
   filter.appendChild(disp);
   defsEl.appendChild(filter);
-  return { id, filter, turb, offset, disp, maskFlood };
+  return { id, filter, offset, disp, maskFlood };
 }
 
 const SHIMMER_TARGET_SELECTOR = [
@@ -1165,7 +1354,6 @@ const SHIMMER_TARGET_SELECTOR = [
   '.sliders-container > label',
   '.color-sliders-wrapper > span',
   '.preview-caption',
-  '.preview-stage',
   '.hf-token-instructions',
   '.btn-pick-classifier',
   '.modality-pick-card',
@@ -1201,39 +1389,54 @@ function runWarmHeatShimmer(element, opts = {}) {
   const minY = rect.top - riseDist - bandHeight * 0.5;
   const maxY = rect.top + 6;
 
-  const bands = [];
+  const matched = [];
   for (const el of candidates) {
     if (!el || el === element) continue;
     if (typeof el.contains === 'function' && (el.contains(element) || element.contains(el))) continue;
     if (typeof el.getBoundingClientRect !== 'function') continue;
     const r = el.getBoundingClientRect();
     if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) continue;
+    if (r.height > 96) continue;
     if (r.right < minX || r.left > maxX) continue;
-    const cy = r.top + r.height / 2;
     if (r.bottom < minY || r.top > maxY) continue;
+    const cy = r.top + r.height / 2;
+    matched.push({ el, r, cy, distToTop: Math.abs(cy - rect.top) });
+  }
 
-    const rec = acquireShadowTarget(el);
-    const localX = boxX - r.left;
-    const svgNodes = createHeatBandFilter(defsEl, r, localX, boxW, bandHeight);
+  if (matched.length === 0) return;
+  matched.sort((a, b) => a.distToTop - b.distToTop);
+  const selected = matched.slice(0, 4);
+
+  const bands = [];
+  for (const item of selected) {
+    const localX = boxX - item.r.left;
+    const svgNodes = createHeatBandFilter(defsEl, item.r, localX, boxW, bandHeight);
+    if (!svgNodes) continue;
+    const rec = acquireShadowTarget(item.el);
     rec.shimmerFilter = `url(#${svgNodes.id})`;
-    applyComposedFilter(el);
-    bands.push({ el, r, cy, rec, ...svgNodes });
+    applyComposedFilter(item.el);
+    bands.push({ el: item.el, r: item.r, cy: item.cy, rec, ...svgNodes });
   }
 
   if (bands.length === 0) return;
 
   const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const spread = Math.max(36, bandHeight * 1.45);
+  let lastSvgUpdateAt = 0;
 
   function tick(now) {
     const t = Math.min(1, Math.max(0, (now - startAt) / durationMs));
+    if (t < 1 && lastSvgUpdateAt && (now - lastSvgUpdateAt) < 20) {
+      requestAnimationFrame(tick);
+      return;
+    }
+    lastSvgUpdateAt = now;
+
     const fadeEnv = t < 0.14
       ? (t / 0.14)
       : Math.max(0, 1 - (t - 0.14) / 0.86) ** 1.15;
     const waveY = rect.top - riseDist * t;
-    const dyScroll = (-(((now - startAt) * 0.065) % 44)).toFixed(2);
-    const fx = (0.03 + 0.004 * Math.sin(now * 0.009)).toFixed(4);
-    const fy = (0.055 + 0.006 * Math.cos(now * 0.012)).toFixed(4);
+    const dyScroll = (-(((now - startAt) * 0.065) % 128)).toFixed(2);
 
     for (let i = 0; i < bands.length; i += 1) {
       const b = bands[i];
@@ -1244,7 +1447,6 @@ function runWarmHeatShimmer(element, opts = {}) {
       b.maskFlood.setAttribute('y', maskTop.toFixed(1));
       b.disp.setAttribute('scale', scaleVal.toFixed(2));
       b.offset.setAttribute('dy', dyScroll);
-      b.turb.setAttribute('baseFrequency', `${fx} ${fy}`);
     }
 
     if (t < 1) {
@@ -1402,7 +1604,7 @@ function runWoodEmbers(element, targetLayer, opts = {}) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    if (subtleRimGlow) {
+    if (subtleRimGlow && element.isConnected) {
       const glowEnv = globalT < 0.18
         ? (globalT / 0.18)
         : Math.max(0, 1 - (globalT - 0.18) / 0.82) ** 1.35;
@@ -1815,6 +2017,10 @@ function updateClassifierRateLabels() {
 
 function stabilizePopupWidth() {
   const html = document.documentElement;
+  if (html.classList && html.classList.contains('is-popup')) {
+    lockedPopupWidth = 420;
+    return;
+  }
   const winW = window.innerWidth || html.clientWidth || 0;
   if (winW >= 680) {
     html.style.width = '';
@@ -1837,8 +2043,12 @@ function getPreviewImageUrl() {
   return './preview-fire.jpg';
 }
 
+let currentStatusLogoPath = 'icons/icon-256.png';
+
 function setStatusLogoSrc(relPath) {
   if (!statusLogoEl || !ext.runtime?.getURL) return;
+  if (relPath === currentStatusLogoPath) return;
+  currentStatusLogoPath = relPath;
   const nextUrl = ext.runtime.getURL(relPath);
   if (statusLogoEl.src !== nextUrl) {
     statusLogoEl.src = nextUrl;
@@ -1852,28 +2062,28 @@ function updateHeaderStatus() {
   if (!isHostConnected) {
     runStateEl.classList.add('disconnected');
     runStateTextEl.textContent = 'No Native Host Detected';
-    setStatusLogoSrc('icons/icon.svg');
+    setStatusLogoSrc('icons/icon-256.png');
   } else if (enabledInput && !enabledInput.checked) {
     runStateEl.classList.add('paused');
     runStateTextEl.textContent = 'Paused (Disabled)';
-    setStatusLogoSrc('icons/icon.svg');
+    setStatusLogoSrc('icons/icon-256.png');
   } else if (isPowerPaused) {
     runStateEl.classList.add('paused');
     const reason = (currentPowerStatus && currentPowerStatus.vram_pressure && pauseOnVramPressureInput?.checked)
       ? 'giving way'
       : ((currentPowerStatus && currentPowerStatus.is_plugged_in === false) ? 'On Battery' : 'Low Battery');
     runStateTextEl.textContent = `Paused (${reason})`;
-    setStatusLogoSrc('icons/icon.svg');
+    setStatusLogoSrc('icons/icon-256.png');
   } else if (isClassifying) {
     runStateEl.classList.add('loading');
     runStateTextEl.textContent = classifyCount > 0
       ? `Classifying (${classifyCount})`
       : 'Classifying';
-    setStatusLogoSrc('icons/icon-loading.svg');
+    setStatusLogoSrc('icons/icon-loading-256.png');
   } else {
     runStateEl.classList.add('idle');
     runStateTextEl.textContent = 'Idle';
-    setStatusLogoSrc('icons/icon.svg');
+    setStatusLogoSrc('icons/icon-256.png');
   }
 
   updateCalloutVisibility();
@@ -1962,6 +2172,13 @@ function updatePowerUI(power) {
   updateHeaderStatus();
 }
 
+function hasAnyPowerPolicyEnabled() {
+  const pauseOnBattery = pauseOnBatteryInput ? pauseOnBatteryInput.checked : false;
+  const threshold = parseInt(batteryThresholdSelect ? batteryThresholdSelect.value : '0', 10) || 0;
+  const pauseOnVram = pauseOnVramPressureInput ? pauseOnVramPressureInput.checked : false;
+  return Boolean(pauseOnBattery || threshold > 0 || pauseOnVram);
+}
+
 function updateDisplays() {
   classificationDelayValue.textContent = classificationDelayInput.value;
   imageCaptureQualityValue.textContent = parseFloat(imageCaptureQualityInput.value).toFixed(2);
@@ -1975,16 +2192,8 @@ function updateDisplays() {
     const safeChars = Number.isFinite(chars) ? chars : 250;
     minTextLengthValue.textContent = safeChars <= 0 ? 'Off' : `${safeChars} chars`;
   }
-  document.querySelectorAll('input[type="range"].range-accent, input[type="range"]').forEach((slider) => {
-    if (
-      slider.id !== 'classificationDelay' &&
-      slider.id !== 'imageCaptureQuality' &&
-      slider.id !== 'minImageDimension' &&
-      slider.id !== 'minTextLength'
-    ) {
-      return;
-    }
-    updateSliderBackground(slider);
+  [classificationDelayInput, imageCaptureQualityInput, minImageDimensionInput, minTextLengthInput].forEach((slider) => {
+    if (slider) updateSliderBackground(slider);
   });
 }
 
@@ -2202,13 +2411,17 @@ function createLivePreview(ensemble) {
     imageWrap.className = 'preview-image-wrap';
 
     targetEl = document.createElement('img');
+    targetEl.width = 752;
+    targetEl.height = 560;
     targetEl.decoding = 'async';
     targetEl.src = getPreviewImageUrl();
     targetEl.alt = 'Preview';
     targetEl.addEventListener('load', () => {
       perfMark('preview_loaded');
       requestAnimationFrame(() => {
-        stabilizePopupWidth();
+        if (!document.documentElement.classList.contains('is-popup')) {
+          stabilizePopupWidth();
+        }
         refresh();
       });
     });
@@ -3279,7 +3492,14 @@ function renderCategoryPanel(index, classifierNamesById) {
   nameInput.addEventListener('input', () => {
     ensemble.name = nameInput.value.trim();
     scheduleSaveEnsembles();
-    renderCategoryStrip();
+    const card = categoryStripEl?.children?.[index];
+    const nameSpan = card?.querySelector?.('.tile-name');
+    if (nameSpan) {
+      nameSpan.textContent = getCategoryDisplayName(ensemble, index);
+    } else {
+      renderCategoryStrip();
+    }
+    lastRenderedEnsemblesKey = '';
   });
   header.appendChild(nameInput);
 
@@ -3366,7 +3586,15 @@ function renderCategoryPanel(index, classifierNamesById) {
     ensemble.priority = val;
     priorityValue.textContent = formatPriorityLabel(val);
     updateSliderBackground(priorityInput);
-    renderCategoryStrip(classifierNamesById);
+    const card = categoryStripEl?.children?.[index];
+    const prioEl = card?.querySelector?.('.tile-meta-priority');
+    if (prioEl) {
+      prioEl.textContent = String(val);
+      prioEl.title = `Classification priority ${val}`;
+    } else {
+      renderCategoryStrip(classifierNamesById);
+    }
+    lastRenderedEnsemblesKey = '';
     scheduleSaveEnsembles();
   });
 
@@ -3821,9 +4049,64 @@ function renderCategoryPanel(index, classifierNamesById) {
 
 }
 
+function compactClassifiersForUi(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((m) => {
+    if (!m || typeof m !== 'object') return m;
+    return {
+      id: m.id,
+      name: m.name,
+      label: m.label,
+      modality: m.modality,
+      modalities: m.modalities,
+      description: m.description,
+      suggested_threshold: m.suggested_threshold,
+      default_threshold: m.default_threshold,
+      arguments: m.arguments
+    };
+  });
+}
+
+function compactImageLibrariesForUi(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((lib) => {
+    if (!lib || typeof lib !== 'object') return lib;
+    return {
+      id: lib.id,
+      name: lib.name,
+      installed: Boolean(lib.installed),
+      image_count: lib.image_count || 0
+    };
+  });
+}
+
+function computeEnsemblesRenderKey() {
+  return JSON.stringify({
+    ensembles: ensembleConfigs,
+    classifiers: compactClassifiersForUi(availableClassifiers),
+    libs: compactImageLibrariesForUi(availableImageLibraries),
+    selectedCategoryIndex,
+    mode: categoryPanelState.mode,
+    context: categoryPanelState.context,
+    draftModality: categoryPanelState.draftModality,
+    targetEnsembleIndex: categoryPanelState.targetEnsembleIndex,
+    cornerDockedBadge: cornerDockedBadgeInput ? Boolean(cornerDockedBadgeInput.checked) : true,
+    orangeCategoryHighlights: Boolean(orangeCategoryHighlights)
+  });
+}
+
+let lastRenderedEnsemblesKey = '';
+
 function renderEnsembles(options = {}) {
   const renderStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const { scrollStripToSelection = false } = options;
+  const { scrollStripToSelection = false, force = false } = options;
+  const renderKey = computeEnsemblesRenderKey();
+  if (!force && renderKey === lastRenderedEnsemblesKey && categoryStripEl && categoryStripEl.childElementCount > 0) {
+    if (scrollStripToSelection && ensembleConfigs.length > 0) {
+      scrollCategoryStripToSelected();
+    }
+    return;
+  }
   const scrollY = getDocumentScrollY();
 
   const classifierNamesById = new Map();
@@ -3896,8 +4179,11 @@ function renderEnsembles(options = {}) {
   if (scrollY > 0) {
     restoreDocumentScrollY(scrollY);
   }
+  lastRenderedEnsemblesKey = computeEnsemblesRenderKey();
   perfMark('render_ensembles', { ms: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - renderStart) });
-  requestAnimationFrame(stabilizePopupWidth);
+  if (!document.documentElement.classList.contains('is-popup')) {
+    requestAnimationFrame(stabilizePopupWidth);
+  }
 }
 
 function resolveSuggestedThreshold(model) {
@@ -4100,8 +4386,8 @@ function writeUiSnapshotCache() {
       })(),
       ensembleConfigsV2: ensembleConfigs,
       classifierTimings,
-      availableClassifiers,
-      availableImageLibraries,
+      availableClassifiers: compactClassifiersForUi(availableClassifiers),
+      availableImageLibraries: compactImageLibrariesForUi(availableImageLibraries),
       latestUpdateStatus
     };
     const serialized = JSON.stringify(snapshot);
@@ -4122,12 +4408,12 @@ function writeUiSnapshotCache() {
       snapshotIdleHandle = requestIdleCallback(() => {
         snapshotIdleHandle = null;
         flushUiSnapshotCache();
-      }, { timeout: 300 });
+      }, { timeout: 1000 });
     } else {
       snapshotWriteTimer = setTimeout(() => {
         snapshotWriteTimer = null;
         flushUiSnapshotCache();
-      }, 150);
+      }, 400);
     }
   } catch (_) {}
 }
@@ -4253,17 +4539,172 @@ function applySettingsToUI(res, { render = true } = {}) {
 }
 
 let hasHydratedFromSnapshot = false;
-const initialSnapshot = readUiSnapshotCache();
-if (initialSnapshot) {
-  applySettingsToUI(initialSnapshot, { render: true });
+let bootFreshHost = false;
+let bootFreshModels = false;
+let bootFreshLibs = false;
+let bootFreshBellows = false;
+let preloadedCommunityReporting = null;
+let initialSnapshot = null;
+
+function applyModelsPayloadData(resp) {
+  if (!resp || resp.ok !== true) return false;
+  const models = Array.isArray(resp.models) ? resp.models : [];
+  const rawClassifiers = resp.raw && Array.isArray(resp.raw.classifiers) ? resp.raw.classifiers : [];
+  const nextClassifiers = rawClassifiers.length
+    ? rawClassifiers
+    : models.map((id) => ({ id, name: id, label: 'AI generated', modalities: [] }));
+  const hostTimings = (resp.classifierTimings && typeof resp.classifierTimings === 'object')
+    ? resp.classifierTimings
+    : (resp.raw && resp.raw.classifierTimings && typeof resp.raw.classifierTimings === 'object' ? resp.raw.classifierTimings : null);
+  if (hostTimings) {
+    classifierTimings = hostTimings;
+  }
+  availableClassifiers = nextClassifiers;
+  modelsCheckCompleted = true;
+  setModelStatus(models.length ? `${models.length} model(s) loaded` : 'No models found');
+  if (!disableUpdateNotifications && resp.updates) {
+    latestUpdateStatus = resp.updates;
+    renderUpdateBanner(latestUpdateStatus);
+  } else if (disableUpdateNotifications) {
+    renderUpdateBanner(null);
+  }
+  return true;
+}
+
+function applyBellowsStatusData(res) {
+  const bellowsEl = document.getElementById('bellows-active-banner');
+  const reopenBtn = document.getElementById('bellows-reopen-btn');
+  if (!bellowsEl || !reopenBtn) return;
+  const st = res && res.status;
+  if (st && (res.active || st.state === 'running' || st.state === 'exporting' || st.state === 'initializing' || st.state === 'downloading_backbone')) {
+    const pct = Math.round(Number(st.progress_pct || 0));
+    reopenBtn.textContent = `🔥 FvF Bellows Training: ${st.model_name || 'Custom'} (${pct}%) — Click to Reopen`;
+    reopenBtn.onclick = () => ext.runtime.sendMessage({ type: 'OPEN_BELLOWS', resume: true, jobId: st.job_id }).catch(() => {});
+    bellowsEl.hidden = false;
+  } else {
+    bellowsEl.hidden = true;
+  }
+}
+
+function applyBootstrapState(boot, { render = true } = {}) {
+  if (!boot || !boot.ok) return false;
+
+  if (typeof boot.hostConnected === 'boolean') {
+    isHostConnected = boot.hostConnected;
+  }
+  if (boot.hostFresh) {
+    bootFreshHost = true;
+  }
+
+  const badgeEl = document.getElementById('host-status-badge');
+  const detailEl = document.getElementById('host-detail-text');
+  const hostVersionEl = document.getElementById('advanced-host-version');
+  if (badgeEl && boot.hostConnected) {
+    badgeEl.className = 'host-status-badge connected';
+    badgeEl.textContent = '● Connected';
+    if (detailEl) detailEl.textContent = 'Local hardware-accelerated AI host is active';
+  }
+  if (hostVersionEl && boot.hostConnected) {
+    hostVersionEl.textContent = boot.hostVersion ? `v${boot.hostVersion}` : 'Connected';
+  }
+
+  const act = boot.activity;
+  if (act && act.ok) {
+    isClassifying = Boolean(act.isLoading);
+    classifyCount = Math.max(0, Number(act.activeCount) || 0);
+    if (typeof act.isPaused === 'boolean') {
+      isPowerPaused = act.isPaused;
+    }
+    if (act.power) {
+      currentPowerStatus = act.power;
+    }
+    lastRunStateSig = JSON.stringify([
+      isClassifying,
+      classifyCount,
+      isPowerPaused,
+      act.power ? [act.power.is_plugged_in, act.power.battery_percent, act.power.charging] : null,
+      Boolean(boot.settings ? boot.settings.enabled !== false : enabledInput?.checked)
+    ]);
+  }
+
+  if (boot.settings && typeof boot.settings === 'object') {
+    preloadedCommunityReporting = {
+      communityReportingEnabled: boot.settings.communityReportingEnabled,
+      communityHfToken: boot.settings.communityHfToken,
+      communityHfUsername: boot.settings.communityHfUsername
+    };
+    applySettingsToUI(boot.settings, { render: false });
+    if (boot.settingsLoaded) {
+      settingsLoaded = true;
+      if (!Array.isArray(boot.settings.ensembleConfigsV2)) {
+        ensembleConfigs = ENS.buildDefaultEnsembles();
+      }
+    }
+  }
+
+  if (boot.modelsPayload && applyModelsPayloadData(boot.modelsPayload)) {
+    bootFreshModels = true;
+  }
+  if (boot.librariesPayload && boot.librariesPayload.ok && Array.isArray(boot.librariesPayload.libraries)) {
+    availableImageLibraries = boot.librariesPayload.libraries;
+    bootFreshLibs = true;
+  }
+  if (boot.bellowsPayload) {
+    applyBellowsStatusData(boot.bellowsPayload);
+    bootFreshBellows = true;
+  }
+
+  if (currentPowerStatus) {
+    updatePowerUI(currentPowerStatus);
+  } else {
+    updateHeaderStatus();
+  }
+
+  if (render && (boot.settingsLoaded || ensembleConfigs.length > 0)) {
+    renderEnsembles();
+  }
+  return Boolean(boot.settingsLoaded);
+}
+
+const warmBootstrap = globalThis.__fvfWarmBootstrap;
+if (warmBootstrap && warmBootstrap.settingsLoaded) {
+  applyBootstrapState(warmBootstrap, { render: true });
   hasHydratedFromSnapshot = true;
-  perfMark('snapshot_hydrated');
+  perfMark('warm_bootstrap_hydrated');
+} else {
+  initialSnapshot = readUiSnapshotCache();
+  if (initialSnapshot) {
+    applySettingsToUI(initialSnapshot, { render: true });
+    hasHydratedFromSnapshot = true;
+    perfMark('snapshot_hydrated');
+  }
 }
 
 async function load() {
   perfMark('load_start');
   try {
-    const prevUiSignature = JSON.stringify({ ensembleConfigs, availableClassifiers });
+    if (warmBootstrap && warmBootstrap.settingsLoaded) {
+      writeUiSnapshotCache();
+      perfMark('load_done');
+      return;
+    }
+
+    const prevKey = lastRenderedEnsemblesKey;
+    const earlyBoot = globalThis.__fvfEarlyBootstrapPromise
+      ? await globalThis.__fvfEarlyBootstrapPromise.catch(() => null)
+      : null;
+
+    if (earlyBoot && earlyBoot.settingsLoaded) {
+      applyBootstrapState(earlyBoot, { render: false });
+      settingsLoaded = true;
+      if (computeEnsemblesRenderKey() !== prevKey || !hasHydratedFromSnapshot) {
+        renderEnsembles();
+      }
+      writeUiSnapshotCache();
+      perfMark('load_done');
+      return;
+    }
+
     const syncArea = ext.storage && ext.storage.sync;
     const localArea = ext.storage && ext.storage.local;
     const keys = [
@@ -4298,8 +4739,18 @@ async function load() {
         return {};
       }
     };
-    const [syncRes, localRes] = await Promise.all([safeGet(syncArea), safeGet(localArea)]);
+    const [syncRes, localRes] = globalThis.__fvfEarlyStoragePromise
+      ? await globalThis.__fvfEarlyStoragePromise
+      : await Promise.all([safeGet(syncArea), safeGet(localArea)]);
     let res = { ...syncRes, ...localRes };
+
+    if (!preloadedCommunityReporting && localRes && typeof localRes === 'object') {
+      preloadedCommunityReporting = {
+        communityReportingEnabled: localRes.communityReportingEnabled,
+        communityHfToken: localRes.communityHfToken,
+        communityHfUsername: localRes.communityHfUsername
+      };
+    }
 
     if (!Array.isArray(res.ensembleConfigsV2) || !res.ensembleConfigsV2.length) {
       if (Array.isArray(localRes.ensembleConfigsV2) && localRes.ensembleConfigsV2.length) {
@@ -4321,8 +4772,7 @@ async function load() {
       }
     }
 
-    const nextUiSignature = JSON.stringify({ ensembleConfigs, availableClassifiers });
-    if (!hasHydratedFromSnapshot || prevUiSignature !== nextUiSignature) {
+    if (!hasHydratedFromSnapshot || computeEnsemblesRenderKey() !== prevKey) {
       renderEnsembles();
     }
     writeUiSnapshotCache();
@@ -4521,15 +4971,36 @@ if (minTextLengthInput) {
 initCollapsibleAnimations();
 initInteractionParticles();
 load().then(() => {
-  requestAnimationFrame(stabilizePopupWidth);
-  startupTimers.push(setTimeout(() => {
-    fetchModels().catch(() => {});
-  }, 80));
-  startupTimers.push(setTimeout(() => {
-    fetchImageLibraries().catch(() => {});
-  }, 160));
+  if (!document.documentElement.classList.contains('is-popup')) {
+    requestAnimationFrame(stabilizePopupWidth);
+  }
+  if (!bootFreshModels) {
+    startupTimers.push(setTimeout(() => {
+      fetchModels().catch(() => {});
+    }, 80));
+  }
+  if (!bootFreshLibs) {
+    startupTimers.push(setTimeout(() => {
+      fetchImageLibraries().catch(() => {});
+    }, 160));
+  }
+  const preloadLoadingIcon = () => {
+    try {
+      if (ext?.runtime?.getURL) {
+        const img = new Image();
+        img.src = ext.runtime.getURL('icons/icon-loading-256.png');
+      }
+    } catch (_) {}
+  };
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(preloadLoadingIcon, { timeout: 600 });
+  } else {
+    startupTimers.push(setTimeout(preloadLoadingIcon, 400));
+  }
 });
-refreshRunState();
+if (!(warmBootstrap && warmBootstrap.settingsLoaded)) {
+  refreshRunState();
+}
 runStateTimer = setInterval(refreshRunState, 1200);
 
 if (ext && ext.storage && ext.storage.onChanged) {
@@ -4851,9 +5322,11 @@ async function refreshBellowsBanner() {
 bellowsBannerTimer = setInterval(() => {
   refreshBellowsBanner().catch(() => {});
 }, 6000);
-startupTimers.push(setTimeout(() => {
-  refreshBellowsBanner().catch(() => {});
-}, 300));
+if (!bootFreshBellows) {
+  startupTimers.push(setTimeout(() => {
+    refreshBellowsBanner().catch(() => {});
+  }, 300));
+}
 
 // Initialize accent sliders on load
 [classificationDelayInput, imageCaptureQualityInput].forEach((el) => {
@@ -4872,62 +5345,102 @@ function initFloatingEmbers() {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const isPopup = (window.innerWidth || 0) < 680;
+  const isPopup = (window.innerWidth || 0) < 680 || document.documentElement.classList.contains('is-popup');
   let width = (canvas.width = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, isPopup ? 420 : 680));
   let height = (canvas.height = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 580));
+
+  const SPRITE_COUNT = 16;
+  const SPRITE_SIZE = 32;
+  const SPRITE_HALF = SPRITE_SIZE / 2;
+  const sprites = [];
+  for (let i = 0; i < SPRITE_COUNT; i += 1) {
+    const hue = 14 + (i / (SPRITE_COUNT - 1)) * 32;
+    const sc = document.createElement('canvas');
+    sc.width = SPRITE_SIZE;
+    sc.height = SPRITE_SIZE;
+    const sctx = sc.getContext('2d');
+    if (sctx) {
+      const grad = sctx.createRadialGradient(SPRITE_HALF, SPRITE_HALF, 0, SPRITE_HALF, SPRITE_HALF, SPRITE_HALF);
+      grad.addColorStop(0, `hsla(${hue}, 100%, 72%, 1)`);
+      grad.addColorStop(0.45, `hsla(${hue - 6}, 100%, 54%, 0.45)`);
+      grad.addColorStop(1, 'hsla(10, 100%, 40%, 0)');
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, SPRITE_SIZE, SPRITE_SIZE);
+    }
+    sprites.push(sc);
+  }
+
+  const embers = Array.from({ length: 48 }, () => {
+    const spriteIdx = Math.floor(Math.random() * SPRITE_COUNT);
+    const r = 1.2 + Math.random() * 2.5;
+    return {
+      x: Math.random() * width,
+      y: Math.random() * height,
+      vx: 0.2 + Math.random() * 0.6,
+      vy: -0.3 - Math.random() * 0.6,
+      r,
+      drawR: r * 4.2,
+      alpha: 0.18 + Math.random() * 0.55,
+      sprite: sprites[spriteIdx]
+    };
+  });
+
+  function drawCurrentFrame() {
+    ctx.clearRect(0, 0, width, height);
+    for (let i = 0; i < embers.length; i += 1) {
+      const p = embers[i];
+      const d = p.drawR;
+      ctx.globalAlpha = p.alpha;
+      ctx.drawImage(p.sprite, p.x - d, p.y - d, d * 2, d * 2);
+    }
+    ctx.globalAlpha = 1;
+  }
 
   window.addEventListener('resize', () => {
     const newWidth = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
     const newHeight = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 1);
+    if (newWidth === width && newHeight === height) return;
     width = canvas.width = newWidth;
     height = canvas.height = newHeight;
+    drawCurrentFrame();
   });
-
-  const embers = Array.from({ length: 48 }, () => ({
-    x: Math.random() * width,
-    y: Math.random() * height,
-    vx: 0.2 + Math.random() * 0.6,
-    vy: -0.3 - Math.random() * 0.6,
-    r: 1.2 + Math.random() * 2.5,
-    alpha: 0.18 + Math.random() * 0.55,
-    hue: 14 + Math.random() * 32
-  }));
 
   let rafId = null;
   let lastFrameAt = 0;
   function renderEmbers(now) {
     rafId = null;
-    if (document.hidden) return;
+    if (document.visibilityState === 'hidden') return;
     const elapsed = lastFrameAt ? (now - lastFrameAt) : 16.67;
     lastFrameAt = now;
     const dtScale = Math.min(3, Math.max(0.1, elapsed / 16.67));
     ctx.clearRect(0, 0, width, height);
-    for (const p of embers) {
+    for (let i = 0; i < embers.length; i += 1) {
+      const p = embers[i];
       p.x += p.vx * dtScale;
       p.y += p.vy * dtScale;
       if (p.x > width + 20) p.x = -10;
       if (p.y < -20) p.y = height + 10;
 
-      const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4.2);
-      grad.addColorStop(0, `hsla(${p.hue}, 100%, 72%, ${p.alpha})`);
-      grad.addColorStop(0.45, `hsla(${p.hue - 6}, 100%, 54%, ${p.alpha * 0.45})`);
-      grad.addColorStop(1, 'hsla(10, 100%, 40%, 0)');
-
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r * 4.2, 0, Math.PI * 2);
-      ctx.fill();
+      const d = p.drawR;
+      ctx.globalAlpha = p.alpha;
+      ctx.drawImage(p.sprite, p.x - d, p.y - d, d * 2, d * 2);
     }
+    ctx.globalAlpha = 1;
     rafId = requestAnimationFrame(renderEmbers);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && rafId === null) {
+  function ensureEmbersRunning() {
+    if (document.visibilityState !== 'hidden' && rafId === null) {
       lastFrameAt = 0;
       rafId = requestAnimationFrame(renderEmbers);
     }
-  });
+  }
 
+  document.addEventListener('visibilitychange', ensureEmbersRunning);
+  window.addEventListener('focus', ensureEmbersRunning);
+  window.addEventListener('pageshow', ensureEmbersRunning);
+
+  drawCurrentFrame();
   rafId = requestAnimationFrame(renderEmbers);
 }
 
@@ -4942,7 +5455,7 @@ function initNavButtonsAndHostUpdater() {
     fullPageBtn.addEventListener('click', () => {
       ext.runtime.sendMessage({ type: 'OPEN_OPTIONS_FULLPAGE' }).catch(() => {
         if (ext.tabs && ext.tabs.create) {
-          ext.tabs.create({ url: ext.runtime.getURL('options/options.html') });
+          ext.tabs.create({ url: ext.runtime.getURL('options/options.html?fullpage=1') });
         }
       });
     });
@@ -5001,7 +5514,15 @@ function initNavButtonsAndHostUpdater() {
         } else {
           badgeEl.className = 'host-status-badge disconnected';
           badgeEl.textContent = '○ Not Connected';
-          const isMac = /mac/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '');
+          let isMac = /mac/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '');
+          if (ext && ext.runtime && typeof ext.runtime.getPlatformInfo === 'function') {
+            try {
+              const pInfo = await ext.runtime.getPlatformInfo();
+              if (pInfo && pInfo.os) {
+                isMac = String(pInfo.os).toLowerCase() === 'mac';
+              }
+            } catch (_) {}
+          }
           if (detailEl) detailEl.textContent = isMac ? 'Run install APPLE FireVsFire-NativeHost.command to connect' : 'Run install WINDOWS FireVsFire-NativeHost.bat to connect';
         }
       }
@@ -5016,13 +5537,7 @@ function initNavButtonsAndHostUpdater() {
       hostVersionEl.textContent = isHostConnected ? (hostVer ? `v${hostVer}` : 'Connected') : 'Not connected';
     }
     updateHeaderStatus();
-    try {
-      const nextConnStr = String(isHostConnected);
-      if (localStorage.getItem('fvf_last_host_connected') !== nextConnStr) {
-        localStorage.setItem('fvf_last_host_connected', nextConnStr);
-      }
-    } catch (_) {}
-    if (force || !currentPowerStatus) {
+    if (force || (!currentPowerStatus && hasAnyPowerPolicyEnabled())) {
       await refreshPowerStatus();
     }
     perfMark('host_status_done');
@@ -5254,9 +5769,11 @@ function initNavButtonsAndHostUpdater() {
     });
   }
 
-  startupTimers.push(setTimeout(() => {
-    refreshHostStatus();
-  }, 40));
+  if (!bootFreshHost) {
+    startupTimers.push(setTimeout(() => {
+      refreshHostStatus();
+    }, 40));
+  }
 }
 
 function initCommunityReportingSettings() {
@@ -5405,27 +5922,33 @@ function initCommunityReportingSettings() {
     });
   }
 
-  ext.storage.local
-    .get(['communityReportingEnabled', 'communityHfToken', 'communityHfUsername'])
-    .then((res) => {
-      const enabled = Boolean(res?.communityReportingEnabled);
-      toggleEl.checked = enabled;
-      configEl.hidden = !enabled;
-      const savedToken = typeof res?.communityHfToken === 'string' ? res.communityHfToken.trim() : '';
-      const savedUser = typeof res?.communityHfUsername === 'string' ? res.communityHfUsername.trim() : '';
-      if (savedToken) {
-        tokenEl.value = savedToken;
-      }
-      if (savedToken && savedUser) {
-        lastVerifiedToken = savedToken;
-        renderStatus(savedUser);
-      } else if (savedToken) {
-        runTokenVerification(savedToken);
-      } else {
-        renderStatus('');
-      }
-    })
-    .catch(() => {});
+  const applyCommunityReportingState = (res) => {
+    const enabled = Boolean(res?.communityReportingEnabled);
+    toggleEl.checked = enabled;
+    configEl.hidden = !enabled;
+    const savedToken = typeof res?.communityHfToken === 'string' ? res.communityHfToken.trim() : '';
+    const savedUser = typeof res?.communityHfUsername === 'string' ? res.communityHfUsername.trim() : '';
+    if (savedToken) {
+      tokenEl.value = savedToken;
+    }
+    if (savedToken && savedUser) {
+      lastVerifiedToken = savedToken;
+      renderStatus(savedUser);
+    } else if (savedToken) {
+      runTokenVerification(savedToken);
+    } else {
+      renderStatus('');
+    }
+  };
+
+  if (preloadedCommunityReporting) {
+    applyCommunityReportingState(preloadedCommunityReporting);
+  } else {
+    ext.storage.local
+      .get(['communityReportingEnabled', 'communityHfToken', 'communityHfUsername'])
+      .then(applyCommunityReportingState)
+      .catch(() => {});
+  }
 
   toggleEl.addEventListener('change', async () => {
     const enabled = Boolean(toggleEl.checked);
@@ -5469,10 +5992,7 @@ function initCommunityReportingSettings() {
   });
 }
 
-requestAnimationFrame(() => {
-  requestAnimationFrame(() => {
-    initFloatingEmbers();
-  });
-});
+initFloatingEmbers();
 initNavButtonsAndHostUpdater();
 initCommunityReportingSettings();
+})();

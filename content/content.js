@@ -45,25 +45,39 @@ function isBellowsCollectorActive() {
 const batchReportMode = {
   active: false,
   submitting: false,
+  useWebpageMode: false,
   sourceTabId: null,
-  elToRecord: new WeakMap(),
-  trackedEls: new Set(),
+  itemsByKey: new Map(),
+  elToKey: new WeakMap(),
+  keyToEl: new Map(),
   overlayRefs: new Map(),
   hoverOutlineEls: [],
   lastHoverCandidates: [],
   frozenAmbiguousHover: false,
   pickerBackdropEl: null,
+  listBackdropEl: null,
+  listModalEl: null,
+  listPinned: false,
+  listHoverTimer: null,
+  listFilterLabel: null,
+  dockEl: null,
+  webpageBoxEl: null,
+  webpageBtnEl: null,
   hudEl: null,
   aiCountEl: null,
   authenticCountEl: null,
+  countersEl: null,
   submitBtnEl: null,
   closeBtnEl: null,
   frameEl: null,
   emberCanvas: null,
   emberRaf: null,
+  fxLayerEl: null,
   suppressNextContextUntil: 0,
   hoverRaf: null,
   repositionRaf: null,
+  rebindTimer: null,
+  rebindObserver: null,
   cleanupFns: []
 };
 
@@ -100,6 +114,7 @@ let settings = {
   verboseLogs: false,             // Show detailed logging for processing details
   lazyLoad: false,                // Unload models after use (true) or keep in memory (false)
   cornerDockedBadge: true,        // Dock AI badges flush to top-right corner with curved fillets
+  disableOptionParticles: false,  // Honor user particle preference
   ensembles: null                 // Ensemble configs (loaded from storage)
 };
 
@@ -3164,6 +3179,7 @@ async function loadSettings() {
       'cornerDockedBadge',
       'minTextLength',
       'minImageDimension',
+      'disableOptionParticles',
       'ensembleConfigsV2'
     ];
 
@@ -3228,6 +3244,7 @@ async function loadSettings() {
     if (res && typeof res.verboseLogs === 'boolean') settings.verboseLogs = res.verboseLogs;
     if (res && typeof res.lazyLoad === 'boolean') settings.lazyLoad = res.lazyLoad;
     if (res && typeof res.cornerDockedBadge === 'boolean') settings.cornerDockedBadge = res.cornerDockedBadge;
+    if (res && typeof res.disableOptionParticles === 'boolean') settings.disableOptionParticles = res.disableOptionParticles;
     if (res && typeof res.minTextLength === 'number' && Number.isFinite(res.minTextLength)) {
       settings.minTextLength = Math.max(0, Math.min(2000, res.minTextLength));
     }
@@ -3287,6 +3304,8 @@ async function _bootstrapNormalScanningIfNotCollector() {
 
   await loadSettings();
   if (isBellowsCollectorActive()) return;
+  await _batchReportSyncSessionFromBackground();
+  if (isBatchReportModeActive()) return;
 
   scanPaused = false;
   startDynamicDetection();
@@ -3363,6 +3382,9 @@ function startDynamicDetection() {
 
     const onVisibilityOrFocusChange = () => {
       scanPaused = Boolean(document.hidden);
+      if (!scanPaused) {
+        _batchReportSyncSessionFromBackground().catch(() => {});
+      }
       if (scanPaused && mutationFlushTimer) {
         clearTimeout(mutationFlushTimer);
         mutationFlushTimer = null;
@@ -3392,6 +3414,19 @@ function startDynamicDetection() {
     };
 
     const onSpaNavigation = () => {
+      if (isBatchReportModeActive()) {
+        _batchReportRebindDomElements();
+        _batchReportSyncOverlays();
+        [250, 800, 1800].forEach((ms) => {
+          setTimeout(() => {
+            if (isBatchReportModeActive()) {
+              _batchReportRebindDomElements();
+              _batchReportSyncOverlays();
+            }
+          }, ms);
+        });
+        return;
+      }
       if (!settings.enabled || isBellowsCollectorActive()) return;
       triggerLightweightDomScan();
       [200, 700, 1600, 3000].forEach((ms) => {
@@ -3484,6 +3519,7 @@ initAutoExtract();
 // Onboarding Web-to-Extension Bridge
 const ALLOWED_ONBOARDING_ACTIONS = new Set([
   'PING',
+  'GET_PLATFORM_INFO',
   'CHECK_NATIVE_HOST',
   'CHECK_NATIVE_UPDATE',
   'APPLY_NATIVE_UPDATE',
@@ -4294,9 +4330,349 @@ function batchReportApplyLabel(elToRecord, trackedEls, candidate, desiredLabel, 
 function _isBatchReportUiNode(node) {
   if (!node || typeof node.closest !== 'function') return false;
   return Boolean(
+    node.closest('#fvf-report-mode-dock') ||
+    node.closest('#fvf-report-mode-webpage-box') ||
     node.closest('#fvf-report-mode-hud') ||
-    node.closest('#fvf-report-mode-picker-backdrop')
+    node.closest('#fvf-report-mode-picker-backdrop') ||
+    node.closest('#fvf-report-mode-list-backdrop') ||
+    node.closest('#fvf-report-mode-list-modal') ||
+    node.closest('#fvf-report-mode-fx-layer')
   );
+}
+
+const FVF_BATCH_FX_PALETTES = {
+  toolbar: ['#f97316', '#fb923c', '#ffaa44', '#ff4400'],
+  ai: ['#ef4444', '#f87171', '#ff6622', '#ffaa44'],
+  authentic: ['#10b981', '#34d399', '#6ee7b7', '#ffaa44']
+};
+
+function _batchReportEnsureFxLayer() {
+  if (batchReportMode.fxLayerEl && batchReportMode.fxLayerEl.isConnected) {
+    return batchReportMode.fxLayerEl;
+  }
+  const existing = document.getElementById('fvf-report-mode-fx-layer');
+  if (existing) {
+    batchReportMode.fxLayerEl = existing;
+    return existing;
+  }
+  const layer = document.createElement('div');
+  layer.id = 'fvf-report-mode-fx-layer';
+  layer.setAttribute('aria-hidden', 'true');
+  document.documentElement.appendChild(layer);
+  batchReportMode.fxLayerEl = layer;
+  return layer;
+}
+
+function _batchReportTriggerFlame(elOrRect, variant = 'toolbar', rectOverride = null) {
+  if (settings.disableOptionParticles) return;
+  if (typeof FvfFireEffects === 'undefined' || typeof FvfFireEffects.spawnComponentBurst !== 'function') return;
+  const fxLayer = _batchReportEnsureFxLayer();
+  const colors = FVF_BATCH_FX_PALETTES[variant] || FVF_BATCH_FX_PALETTES.toolbar;
+  const el = elOrRect && typeof elOrRect.getBoundingClientRect === 'function' ? elOrRect : null;
+  const rect = rectOverride || (el ? el.getBoundingClientRect() : (elOrRect && Number.isFinite(elOrRect.width) ? elOrRect : null));
+  if (!rect || rect.width <= 0 || rect.height <= 0) return;
+  FvfFireEffects.spawnComponentBurst(el, fxLayer, {
+    colors,
+    rectOverride: {
+      left: rect.left,
+      top: rect.top,
+      width: Math.min(rect.width, window.innerWidth),
+      height: Math.min(rect.height, window.innerHeight)
+    },
+    disabled: Boolean(settings.disableOptionParticles)
+  });
+}
+
+function _batchReportTriggerSmoke(elOrRect, variant = 'toolbar', rectOverride = null) {
+  if (settings.disableOptionParticles) return;
+  if (typeof FvfFireEffects === 'undefined' || typeof FvfFireEffects.spawnSmokeBurst !== 'function') return;
+  const fxLayer = _batchReportEnsureFxLayer();
+  const colors = FVF_BATCH_FX_PALETTES[variant] || FVF_BATCH_FX_PALETTES.toolbar;
+  const el = elOrRect && typeof elOrRect.getBoundingClientRect === 'function' ? elOrRect : null;
+  const rect = rectOverride || (el ? el.getBoundingClientRect() : (elOrRect && Number.isFinite(elOrRect.width) ? elOrRect : null));
+  if (!rect || rect.width <= 0 || rect.height <= 0) return;
+  FvfFireEffects.spawnSmokeBurst(el, fxLayer, {
+    colors,
+    rectOverride: {
+      left: rect.left,
+      top: rect.top,
+      width: Math.min(rect.width, window.innerWidth),
+      height: Math.min(rect.height, window.innerHeight)
+    },
+    disabled: Boolean(settings.disableOptionParticles)
+  });
+}
+
+function _batchReportNormalizedPageUrl() {
+  try {
+    return `${window.location.origin}${window.location.pathname}${window.location.search}`;
+  } catch (_) {
+    return String(window.location.href || '');
+  }
+}
+
+function _batchReportHashString(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
+}
+
+function _batchReportComputeItemKey(candidate, el) {
+  if (!candidate) return `item_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  if (candidate.kind === 'text') {
+    const raw = String(candidate.text || el?.innerText || '').replace(/\s+/g, ' ').trim();
+    return `txt:${_batchReportHashString(raw)}:${raw.length}`;
+  }
+  const srcUrl = String(candidate.src || (el && (el.currentSrc || el.src)) || '').trim();
+  if (srcUrl && !srcUrl.startsWith('data:')) {
+    const canon = typeof extractCanonicalResponsiveImageKey === 'function'
+      ? (extractCanonicalResponsiveImageKey(srcUrl) || srcUrl)
+      : srcUrl;
+    return `img:${_batchReportHashString(canon)}:${canon.length}`;
+  }
+  if (srcUrl) {
+    return `imgd:${_batchReportHashString(srcUrl)}:${srcUrl.length}`;
+  }
+  return `img_dom:${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+}
+
+function _batchReportSerializeCandidate(candidate, reportedLabel, key) {
+  const el = candidate?.el || null;
+  if (candidate?.kind === 'text') {
+    const cleanText = String(candidate.text || el?.innerText || '').trim();
+    const normText = cleanText.replace(/\s+/g, ' ').trim();
+    const summary = candidate.summary || (el && typeof extractTextClassificationSummary === 'function'
+      ? extractTextClassificationSummary(el, candidate.itemId || null)
+      : {});
+    return {
+      key,
+      modality: 'text',
+      reportedLabel: Number(reportedLabel) === 1 ? 1 : 0,
+      pageUrl: _batchReportNormalizedPageUrl(),
+      text: cleanText,
+      normText,
+      itemId: candidate.itemId || (el && elementToItemId ? elementToItemId.get(el) : null) || '',
+      modelId: summary?.modelId || 'unknown',
+      modelScore: typeof summary?.modelScore === 'number' ? summary.modelScore : null,
+      modelName: summary?.modelName || '',
+      createdAt: Date.now()
+    };
+  }
+  const srcUrl = String(candidate?.src || (el && (el.currentSrc || el.src)) || '').trim();
+  const canonicalSrc = srcUrl && !srcUrl.startsWith('data:') && typeof extractCanonicalResponsiveImageKey === 'function'
+    ? (extractCanonicalResponsiveImageKey(srcUrl) || srcUrl)
+    : '';
+  const summary = candidate?.summary || (el && typeof extractImageClassificationSummary === 'function'
+    ? extractImageClassificationSummary(el, srcUrl || null)
+    : {});
+  let sanitizedDataUrl = '';
+  if (el && typeof tryExtractCleanCanvasJpegDataUrl === 'function') {
+    sanitizedDataUrl = tryExtractCleanCanvasJpegDataUrl(el, 768, 0.85) || '';
+  }
+  const rect = el && typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  const width = Number((el && (el.naturalWidth || el.videoWidth)) || (rect ? Math.round(rect.width) : 0) || 0);
+  const height = Number((el && (el.naturalHeight || el.videoHeight)) || (rect ? Math.round(rect.height) : 0) || 0);
+  return {
+    key,
+    modality: 'image',
+    reportedLabel: Number(reportedLabel) === 1 ? 1 : 0,
+    pageUrl: _batchReportNormalizedPageUrl(),
+    srcUrl,
+    canonicalSrc,
+    itemId: candidate?.itemId || (el && elementToItemId ? elementToItemId.get(el) : null) || srcUrl || '',
+    sanitizedDataUrl,
+    width,
+    height,
+    modelId: summary?.modelId || 'unknown',
+    modelScore: typeof summary?.modelScore === 'number' ? summary.modelScore : null,
+    modelName: summary?.modelName || '',
+    createdAt: Date.now()
+  };
+}
+
+function _batchReportPushSessionUpsert(item) {
+  if (!item || !item.key || !ext?.runtime?.sendMessage) return;
+  ext.runtime.sendMessage({
+    type: 'UPSERT_BATCH_REPORT_ITEM',
+    key: item.key,
+    item
+  }).catch(() => {});
+}
+
+function _batchReportPushSessionRemove(key) {
+  if (!key || !ext?.runtime?.sendMessage) return;
+  ext.runtime.sendMessage({
+    type: 'REMOVE_BATCH_REPORT_ITEM',
+    key
+  }).catch(() => {});
+}
+
+function _batchReportApplyLabelAndSync(candidate, desiredLabel, { mode = 'toggle', fxTargetEl = null } = {}) {
+  if (!candidate || !candidate.el) return { action: 'none', label: null };
+  const label = Number(desiredLabel) === 1 ? 1 : 0;
+  const existingKey = batchReportMode.elToKey.get(candidate.el);
+  const key = existingKey || _batchReportComputeItemKey(candidate, candidate.el);
+  const existing = batchReportMode.itemsByKey.get(key) || null;
+  const targetForFx = fxTargetEl || candidate.el;
+
+  if (!existing) {
+    const serialized = _batchReportSerializeCandidate(candidate, label, key);
+    batchReportMode.itemsByKey.set(key, serialized);
+    batchReportMode.elToKey.set(candidate.el, key);
+    batchReportMode.keyToEl.set(key, candidate.el);
+    _batchReportPushSessionUpsert(serialized);
+    _batchReportTriggerFlame(targetForFx, label === 1 ? 'ai' : 'authentic');
+    _batchReportSyncOverlays();
+    if (batchReportMode.listModalEl) _batchReportRenderListModalBody();
+    return { action: 'added', label, key };
+  }
+
+  if (mode !== 'set' && existing.reportedLabel === label) {
+    _batchReportRemoveItemByKey(key, targetForFx);
+    return { action: 'removed', label: null, key };
+  }
+
+  existing.reportedLabel = label;
+  batchReportMode.elToKey.set(candidate.el, key);
+  batchReportMode.keyToEl.set(key, candidate.el);
+  _batchReportPushSessionUpsert(existing);
+  _batchReportTriggerFlame(targetForFx, label === 1 ? 'ai' : 'authentic');
+  _batchReportSyncOverlays();
+  if (batchReportMode.listModalEl) _batchReportRenderListModalBody();
+  return { action: 'updated', label, key };
+}
+
+function _batchReportSetItemLabelByKey(key, nextLabel, fxTargetEl = null) {
+  const item = batchReportMode.itemsByKey.get(key);
+  if (!item) return;
+  const label = Number(nextLabel) === 1 ? 1 : 0;
+  item.reportedLabel = label;
+  _batchReportPushSessionUpsert(item);
+  const linkedEl = batchReportMode.keyToEl.get(key);
+  if (fxTargetEl) {
+    _batchReportTriggerFlame(fxTargetEl, label === 1 ? 'ai' : 'authentic');
+  }
+  if (linkedEl && linkedEl.isConnected) {
+    _batchReportTriggerFlame(linkedEl, label === 1 ? 'ai' : 'authentic');
+  }
+  _batchReportSyncOverlays();
+  if (batchReportMode.listModalEl) _batchReportRenderListModalBody();
+}
+
+function _batchReportRemoveItemByKey(key, fxTargetEl = null) {
+  const item = batchReportMode.itemsByKey.get(key);
+  if (!item) return;
+  const linkedEl = batchReportMode.keyToEl.get(key);
+  const variant = item.reportedLabel === 1 ? 'ai' : 'authentic';
+  if (fxTargetEl) _batchReportTriggerSmoke(fxTargetEl, variant);
+  if (linkedEl && linkedEl.isConnected) {
+    if (linkedEl !== fxTargetEl) _batchReportTriggerSmoke(linkedEl, variant);
+    batchReportMode.elToKey.delete(linkedEl);
+  }
+  batchReportMode.keyToEl.delete(key);
+  batchReportMode.itemsByKey.delete(key);
+  const staleOverlay = batchReportMode.overlayRefs.get(key);
+  if (staleOverlay && staleOverlay.parentNode) staleOverlay.parentNode.removeChild(staleOverlay);
+  batchReportMode.overlayRefs.delete(key);
+  _batchReportPushSessionRemove(key);
+  _batchReportSyncOverlays();
+  if (batchReportMode.listModalEl) _batchReportRenderListModalBody();
+}
+
+function _batchReportRebindDomElements() {
+  if (!batchReportMode.active || batchReportMode.itemsByKey.size === 0) return;
+
+  const unboundImages = [];
+  const unboundTexts = [];
+  for (const [key, item] of batchReportMode.itemsByKey.entries()) {
+    const curEl = batchReportMode.keyToEl.get(key);
+    if (curEl && curEl.isConnected) {
+      batchReportMode.elToKey.set(curEl, key);
+      continue;
+    }
+    if (curEl) {
+      batchReportMode.keyToEl.delete(key);
+    }
+    if (item.modality === 'text') unboundTexts.push(item);
+    else unboundImages.push(item);
+  }
+
+  if (unboundImages.length > 0) {
+    const imgs = document.querySelectorAll('img');
+    for (let i = 0; i < imgs.length && unboundImages.length > 0; i++) {
+      const img = imgs[i];
+      if (!img || !img.isConnected || batchReportMode.elToKey.has(img)) continue;
+      if (_isBatchReportUiNode(img)) continue;
+      const imgSrc = String(img.currentSrc || img.src || '').trim();
+      if (!imgSrc) continue;
+      const imgCanon = typeof extractCanonicalResponsiveImageKey === 'function'
+        ? extractCanonicalResponsiveImageKey(imgSrc)
+        : '';
+      const mappedId = elementToItemId ? elementToItemId.get(img) : null;
+
+      let matchedIdx = -1;
+      for (let j = 0; j < unboundImages.length; j++) {
+        const item = unboundImages[j];
+        if (
+          (item.srcUrl && item.srcUrl === imgSrc) ||
+          (item.itemId && mappedId && item.itemId === mappedId) ||
+          (item.canonicalSrc && imgCanon && item.canonicalSrc === imgCanon) ||
+          (item.srcUrl && typeof isSameResponsiveImageAsset === 'function' && isSameResponsiveImageAsset(item.srcUrl, imgSrc, img))
+        ) {
+          matchedIdx = j;
+          break;
+        }
+      }
+      if (matchedIdx >= 0) {
+        const matchedItem = unboundImages.splice(matchedIdx, 1)[0];
+        batchReportMode.elToKey.set(img, matchedItem.key);
+        batchReportMode.keyToEl.set(matchedItem.key, img);
+      }
+    }
+  }
+
+  if (unboundTexts.length > 0) {
+    const candidates = document.querySelectorAll('p, article, blockquote, li, span, div, h1, h2, h3, h4');
+    for (let i = 0; i < candidates.length && unboundTexts.length > 0; i++) {
+      const el = candidates[i];
+      if (!el || !el.isConnected || batchReportMode.elToKey.has(el)) continue;
+      if (_isBatchReportUiNode(el)) continue;
+      if (el.children && el.children.length > 8 && el.tagName === 'DIV') continue;
+      const txt = String(el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (txt.length < 10) continue;
+      const mappedId = elementToItemId ? elementToItemId.get(el) : null;
+      let matchedIdx = -1;
+      for (let j = 0; j < unboundTexts.length; j++) {
+        const item = unboundTexts[j];
+        if (item.normText ? (txt === item.normText) : Boolean(item.itemId && mappedId && item.itemId === mappedId)) {
+          matchedIdx = j;
+          break;
+        }
+      }
+      if (matchedIdx >= 0) {
+        const matchedItem = unboundTexts.splice(matchedIdx, 1)[0];
+        batchReportMode.elToKey.set(el, matchedItem.key);
+        batchReportMode.keyToEl.set(matchedItem.key, el);
+      }
+    }
+  }
+}
+
+function _batchReportScheduleRebindSoon() {
+  if (!batchReportMode.active || batchReportMode.rebindTimer) return;
+  batchReportMode.rebindTimer = setTimeout(() => {
+    batchReportMode.rebindTimer = null;
+    if (!batchReportMode.active) return;
+    _batchReportRebindDomElements();
+    _batchReportSyncOverlays();
+  }, 140);
 }
 
 function _batchReportClearHoverOutlines() {
@@ -4346,12 +4722,10 @@ function _batchReportRenderHoverOutlines(candidates, forceAmbiguous = false) {
 function _batchReportUpdateHudCounts() {
   let aiCount = 0;
   let authenticCount = 0;
-  for (const el of batchReportMode.trackedEls) {
-    if (!el || !el.isConnected) continue;
-    const rec = batchReportMode.elToRecord.get(el);
-    if (!rec) continue;
-    if (rec.label === 1) aiCount += 1;
-    else if (rec.label === 0) authenticCount += 1;
+  for (const item of batchReportMode.itemsByKey.values()) {
+    if (!item) continue;
+    if (Number(item.reportedLabel) === 1) aiCount += 1;
+    else if (Number(item.reportedLabel) === 0) authenticCount += 1;
   }
   if (batchReportMode.aiCountEl) {
     batchReportMode.aiCountEl.textContent = `${aiCount} AI`;
@@ -4367,38 +4741,33 @@ function _batchReportUpdateHudCounts() {
 }
 
 function _batchReportSyncOverlays() {
-  for (const [el, staleOverlay] of Array.from(batchReportMode.overlayRefs.entries())) {
-    if (!batchReportMode.trackedEls.has(el) || !batchReportMode.elToRecord.has(el)) {
+  for (const [key, staleOverlay] of Array.from(batchReportMode.overlayRefs.entries())) {
+    const item = batchReportMode.itemsByKey.get(key);
+    const el = batchReportMode.keyToEl.get(key);
+    if (!item || !el || !el.isConnected) {
       if (staleOverlay && staleOverlay.parentNode) staleOverlay.parentNode.removeChild(staleOverlay);
-      batchReportMode.overlayRefs.delete(el);
+      batchReportMode.overlayRefs.delete(key);
+      if (el && !el.isConnected) {
+        batchReportMode.keyToEl.delete(key);
+      }
     }
   }
-  for (const el of Array.from(batchReportMode.trackedEls)) {
+
+  for (const [key, item] of batchReportMode.itemsByKey.entries()) {
+    const el = batchReportMode.keyToEl.get(key);
     if (!el || !el.isConnected) {
-      batchReportMode.trackedEls.delete(el);
-      batchReportMode.elToRecord.delete(el);
-      const staleOverlay = batchReportMode.overlayRefs.get(el);
-      if (staleOverlay && staleOverlay.parentNode) staleOverlay.parentNode.removeChild(staleOverlay);
-      batchReportMode.overlayRefs.delete(el);
-      continue;
-    }
-    const rec = batchReportMode.elToRecord.get(el);
-    if (!rec) {
-      const staleOverlay = batchReportMode.overlayRefs.get(el);
-      if (staleOverlay && staleOverlay.parentNode) staleOverlay.parentNode.removeChild(staleOverlay);
-      batchReportMode.overlayRefs.delete(el);
       continue;
     }
 
     const rect = el.getBoundingClientRect();
-    let overlay = batchReportMode.overlayRefs.get(el);
+    let overlay = batchReportMode.overlayRefs.get(key);
     if (!overlay) {
       overlay = document.createElement('div');
       const badge = document.createElement('span');
       badge.className = 'fvf-report-mode-badge';
       overlay.appendChild(badge);
       document.documentElement.appendChild(overlay);
-      batchReportMode.overlayRefs.set(el, overlay);
+      batchReportMode.overlayRefs.set(key, overlay);
     }
 
     const isVisibleInViewport =
@@ -4414,7 +4783,7 @@ function _batchReportSyncOverlays() {
       continue;
     }
 
-    const isAi = rec.label === 1;
+    const isAi = Number(item.reportedLabel) === 1;
     overlay.style.display = 'block';
     overlay.className = `fvf-report-mode-overlay ${isAi ? 'is-ai' : 'is-authentic'}`;
     overlay.style.left = `${rect.left}px`;
@@ -4497,6 +4866,7 @@ function _batchReportOpenAmbiguityPicker(candidates, desiredLabel) {
   closeBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
+    _batchReportTriggerFlame(closeBtn, 'toolbar');
     _batchReportCloseAmbiguityPicker();
   });
 
@@ -4527,7 +4897,8 @@ function _batchReportOpenAmbiguityPicker(candidates, desiredLabel) {
     card.type = 'button';
     card.className = 'fvf-report-picker-card';
 
-    const existing = batchReportMode.elToRecord.get(cand.el) || null;
+    const existingKey = cand.el ? batchReportMode.elToKey.get(cand.el) : null;
+    const existing = existingKey ? batchReportMode.itemsByKey.get(existingKey) : null;
     const head = document.createElement('div');
     head.className = 'fvf-report-picker-head';
 
@@ -4536,10 +4907,10 @@ function _batchReportOpenAmbiguityPicker(candidates, desiredLabel) {
     pill.textContent = `${letter} · ${cand.kind === 'text' ? 'Text' : 'Image'}`;
 
     const state = document.createElement('span');
-    state.className = `fvf-report-picker-state ${existing?.label === 1 ? 'is-flagged' : ''}`;
+    state.className = `fvf-report-picker-state ${existing?.reportedLabel === 1 ? 'is-flagged' : ''}`;
     if (existing) {
-      state.textContent = existing.label === 1 ? 'Marked: AI' : 'Marked: Auth';
-      if (existing.label === 0) state.style.color = '#6ee7b7';
+      state.textContent = existing.reportedLabel === 1 ? 'Marked: AI' : 'Marked: Auth';
+      if (existing.reportedLabel === 0) state.style.color = '#6ee7b7';
     } else if (cand.kind === 'image' && cand.el) {
       const r = cand.el.getBoundingClientRect();
       state.textContent = r && r.width > 0 ? `${Math.round(r.width)}×${Math.round(r.height)}px` : 'Image';
@@ -4587,9 +4958,8 @@ function _batchReportOpenAmbiguityPicker(candidates, desiredLabel) {
     card.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      batchReportApplyLabel(batchReportMode.elToRecord, batchReportMode.trackedEls, cand, desiredLabel, 'toggle');
       _batchReportCloseAmbiguityPicker();
-      _batchReportSyncOverlays();
+      _batchReportApplyLabelAndSync(cand, desiredLabel, { mode: 'toggle' });
     });
     list.appendChild(card);
   });
@@ -4613,8 +4983,7 @@ function _batchReportHandleInteractionClick(x, y, desiredLabel) {
   const candidates = _batchReportGetTargetCandidatesAtPoint(x, y);
   if (candidates.length === 0) return;
   if (candidates.length === 1) {
-    batchReportApplyLabel(batchReportMode.elToRecord, batchReportMode.trackedEls, candidates[0], desiredLabel, 'toggle');
-    _batchReportSyncOverlays();
+    _batchReportApplyLabelAndSync(candidates[0], desiredLabel, { mode: 'toggle' });
     return;
   }
   _batchReportOpenAmbiguityPicker(candidates, desiredLabel);
@@ -4795,53 +5164,52 @@ function applyReportedFlagOnPage(cand, reportedLabel, extraPayload = null) {
 async function _batchReportPrepareItemsPayload() {
   const payload = [];
   const markedEntries = [];
-  for (const el of batchReportMode.trackedEls) {
-    if (!el || !el.isConnected) continue;
-    const rec = batchReportMode.elToRecord.get(el);
-    if (!rec || !rec.candidate) continue;
-    const cand = rec.candidate;
-    const reportedLabel = Number(rec.label) === 1 ? 1 : 0;
+  const itemsList = Array.from(batchReportMode.itemsByKey.values());
+  const isLargeBatch = itemsList.length > 5;
+  const imgMaxDim = isLargeBatch ? 768 : 1024;
+  const imgQuality = isLargeBatch ? 0.85 : 0.92;
 
-    if (cand.kind === 'text') {
-      const cleanText = String(cand.text || el.innerText || '').trim();
+  for (const item of itemsList) {
+    if (!item) continue;
+    const reportedLabel = Number(item.reportedLabel) === 1 ? 1 : 0;
+    const linkedEl = batchReportMode.keyToEl.get(item.key);
+    const liveEl = linkedEl && linkedEl.isConnected ? linkedEl : null;
+
+    if (item.modality === 'text') {
+      const cleanText = String(item.text || (liveEl && liveEl.innerText) || '').trim();
       if (cleanText.length < 10) continue;
-      const summary = cand.summary || (typeof extractTextClassificationSummary === 'function'
-        ? extractTextClassificationSummary(el, cand.itemId || null)
-        : {});
       const pItem = {
+        key: item.key,
         modality: 'text',
         text: cleanText,
         reportedLabel,
-        modelId: summary?.modelId || 'unknown',
-        modelScore: typeof summary?.modelScore === 'number' ? summary.modelScore : null
+        modelId: item.modelId || 'unknown',
+        modelScore: typeof item.modelScore === 'number' ? item.modelScore : null
       };
       payload.push(pItem);
-      markedEntries.push({ candidate: cand, reportedLabel, payloadItem: pItem });
+      const cand = liveEl ? { kind: 'text', el: liveEl, text: cleanText, itemId: item.itemId || '' } : null;
+      markedEntries.push({ key: item.key, item, candidate: cand, reportedLabel, payloadItem: pItem });
     } else {
-      const srcUrl = cand.src || (el.tagName === 'IMG' ? (el.currentSrc || el.src || '') : '');
-      const summary = cand.summary || (typeof extractImageClassificationSummary === 'function'
-        ? extractImageClassificationSummary(el, srcUrl || null)
-        : {});
-      let sanitizedDataUrl = '';
-      if (typeof tryExtractCleanCanvasJpegDataUrl === 'function') {
-        sanitizedDataUrl = tryExtractCleanCanvasJpegDataUrl(el, 1024, 0.92) || '';
+      const srcUrl = item.srcUrl || (liveEl ? (liveEl.currentSrc || liveEl.src || '') : '');
+      let sanitizedDataUrl = item.sanitizedDataUrl || '';
+      if (!sanitizedDataUrl && liveEl && typeof tryExtractCleanCanvasJpegDataUrl === 'function') {
+        sanitizedDataUrl = tryExtractCleanCanvasJpegDataUrl(liveEl, imgMaxDim, imgQuality) || '';
       }
-      const rect = el.getBoundingClientRect();
-      const width = Number(el.naturalWidth || el.videoWidth || Math.round(rect.width) || 0);
-      const height = Number(el.naturalHeight || el.videoHeight || Math.round(rect.height) || 0);
       if (!sanitizedDataUrl && !srcUrl) continue;
       const pItem = {
+        key: item.key,
         modality: 'image',
         sanitizedDataUrl,
         srcUrl,
-        width,
-        height,
+        width: Number(item.width || (liveEl && (liveEl.naturalWidth || liveEl.videoWidth)) || 0),
+        height: Number(item.height || (liveEl && (liveEl.naturalHeight || liveEl.videoHeight)) || 0),
         reportedLabel,
-        modelId: summary?.modelId || 'unknown',
-        modelScore: typeof summary?.modelScore === 'number' ? summary.modelScore : null
+        modelId: item.modelId || 'unknown',
+        modelScore: typeof item.modelScore === 'number' ? item.modelScore : null
       };
       payload.push(pItem);
-      markedEntries.push({ candidate: cand, reportedLabel, payloadItem: pItem });
+      const cand = liveEl ? { kind: 'image', el: liveEl, src: srcUrl } : null;
+      markedEntries.push({ key: item.key, item, candidate: cand, reportedLabel, payloadItem: pItem });
     }
   }
   return { payload, markedEntries };
@@ -4986,11 +5354,40 @@ async function _openBatchSubmitProgressPopup(payload, markedEntries = []) {
       if (Array.isArray(markedEntries)) {
         const cacheItems = [];
         for (let i = 0; i < markedEntries.length; i++) {
-          const item = markedEntries[i];
-          if (item && item.candidate) {
+          const entryRec = markedEntries[i];
+          if (entryRec && entryRec.candidate) {
             try {
-              const cacheEntry = applyReportedFlagOnPage(item.candidate, item.reportedLabel, item.payloadItem || null);
+              const cacheEntry = applyReportedFlagOnPage(entryRec.candidate, entryRec.reportedLabel, entryRec.payloadItem || null);
               if (cacheEntry) cacheItems.push(cacheEntry);
+            } catch (_) {}
+          } else if (entryRec && entryRec.item && entryRec.item.itemId) {
+            try {
+              const offItem = entryRec.item;
+              const mod = offItem.modality === 'text' ? 'text' : 'image';
+              const ensList = (mod === 'text' ? getEnsemblesByModality().text : getEnsemblesByModality().image) || [];
+              const targetEns = ensList.find((e) => Array.isArray(e.classifiers) && e.classifiers.some((cid) => /^fvf_/i.test(String(cid)))) || ensList[0];
+              if (targetEns && Array.isArray(targetEns.classifiers) && targetEns.classifiers.length > 0) {
+                const ensArgs = (targetEns.classifierArgs && typeof targetEns.classifierArgs === 'object') ? targetEns.classifierArgs : {};
+                const specs = targetEns.classifiers.filter(Boolean).map((cid) => ({
+                  id: cid,
+                  args: (ensArgs[cid] && typeof ensArgs[cid] === 'object') ? ensArgs[cid] : null
+                }));
+                if (specs.length > 0) {
+                  const lbl = Number(entryRec.reportedLabel) === 1 ? (mod === 'text' ? 'AI text' : 'AI generated') : 'Human';
+                  const cacheEntry = {
+                    modality: mod,
+                    itemId: String(offItem.itemId).slice(0, 2048),
+                    itemIds: [String(offItem.itemId).slice(0, 2048)],
+                    reportedLabel: Number(entryRec.reportedLabel) === 1 ? 1 : 0,
+                    classifierSpecs: specs,
+                    displayLabel: lbl,
+                    modelName: offItem.modelName || lbl
+                  };
+                  if (mod === 'text') cacheEntry.text = String(offItem.text || '');
+                  else cacheEntry.sanitizedDataUrl = String((entryRec.payloadItem && entryRec.payloadItem.sanitizedDataUrl) || offItem.sanitizedDataUrl || '');
+                  cacheItems.push(cacheEntry);
+                }
+              }
             } catch (_) {}
           }
         }
@@ -5037,16 +5434,325 @@ async function _batchReportSubmitAll() {
   if (payload.length === 0) return;
 
   batchReportMode.submitting = true;
+  const submitRect = batchReportMode.submitBtnEl ? batchReportMode.submitBtnEl.getBoundingClientRect() : null;
   if (batchReportMode.submitBtnEl) batchReportMode.submitBtnEl.disabled = true;
+  if (submitRect) _batchReportTriggerFlame(null, 'toolbar', submitRect);
 
-  exitBatchReportMode();
+  // Keep session alive until upload completes cleanly in background (background clears on ok: true)
+  exitBatchReportMode({ skipNotify: true, keepFxLayer: true });
   _openBatchSubmitProgressPopup(payload, markedEntries);
 }
 
-function exitBatchReportMode() {
+function _batchReportCancelListHoverClose() {
+  if (batchReportMode.listHoverTimer) {
+    clearTimeout(batchReportMode.listHoverTimer);
+    batchReportMode.listHoverTimer = null;
+  }
+}
+
+function _batchReportScheduleListHoverClose() {
+  _batchReportCancelListHoverClose();
+  if (batchReportMode.listPinned) return;
+  batchReportMode.listHoverTimer = setTimeout(() => {
+    batchReportMode.listHoverTimer = null;
+    if (!batchReportMode.listPinned) {
+      _batchReportCloseListPopup();
+    }
+  }, 180);
+}
+
+function _batchReportCloseListPopup() {
+  _batchReportCancelListHoverClose();
+  batchReportMode.listPinned = false;
+  batchReportMode.listFilterLabel = null;
+  if (batchReportMode.listBackdropEl && batchReportMode.listBackdropEl.parentNode) {
+    batchReportMode.listBackdropEl.parentNode.removeChild(batchReportMode.listBackdropEl);
+  }
+  batchReportMode.listBackdropEl = null;
+  batchReportMode.listModalEl = null;
+  _batchReportClearHoverOutlines();
+}
+
+function _batchReportDescribeItem(item) {
+  if (!item) return { title: 'Marked element', meta: '' };
+  const isOnPage = Boolean(batchReportMode.keyToEl.get(item.key)?.isConnected);
+  const offSuffix = isOnPage ? '' : ' · Off this page';
+  if (item.modality === 'text') {
+    const clean = String(item.text || item.normText || '').replace(/\s+/g, ' ').trim();
+    const preview = clean.length > 72 ? `${clean.slice(0, 72)}…` : (clean || 'Text selection');
+    return {
+      title: preview,
+      meta: `Text · ${clean.length} chars${offSuffix}`
+    };
+  }
+  let name = 'Image';
+  try {
+    if (item.srcUrl && !item.srcUrl.startsWith('data:')) {
+      const u = new URL(item.srcUrl);
+      const lastSeg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+      name = lastSeg ? `${u.hostname} / ${lastSeg}` : u.hostname;
+    } else if (item.srcUrl?.startsWith('data:')) {
+      name = 'Inline image';
+    }
+  } catch (_) {}
+  const dims = (item.width > 0 && item.height > 0) ? `${item.width}×${item.height}px` : 'Image';
+  return {
+    title: name,
+    meta: `${dims}${offSuffix}`
+  };
+}
+
+function _batchReportRenderListModalBody() {
+  const modal = batchReportMode.listModalEl;
+  if (!modal || !modal.isConnected) return;
+  const subtitleEl = modal.querySelector('.fvf-report-list-subtitle');
+  const scrollEl = modal.querySelector('.fvf-report-list-scroll');
+  if (!scrollEl) return;
+
+  const items = Array.from(batchReportMode.itemsByKey.values()).reverse();
+  const aiCount = items.filter((it) => Number(it.reportedLabel) === 1).length;
+  const authCount = items.length - aiCount;
+  if (subtitleEl) {
+    subtitleEl.textContent = `${aiCount} AI · ${authCount} Authentic`;
+  }
+
+  scrollEl.innerHTML = '';
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'fvf-report-list-empty';
+    empty.textContent = 'No elements marked yet.';
+    scrollEl.appendChild(empty);
+    return;
+  }
+
+  for (const item of items) {
+    const isAi = Number(item.reportedLabel) === 1;
+    const row = document.createElement('div');
+    row.className = 'fvf-report-list-row';
+
+    const preview = document.createElement('div');
+    preview.className = 'fvf-report-list-preview';
+    if (item.modality === 'image') {
+      const thumbSrc = item.sanitizedDataUrl || item.srcUrl || '';
+      if (thumbSrc) {
+        const img = document.createElement('img');
+        img.className = 'fvf-report-list-thumb';
+        img.src = thumbSrc;
+        img.alt = 'Marked image';
+        preview.appendChild(img);
+      } else {
+        const badge = document.createElement('span');
+        badge.className = 'fvf-report-list-text-badge';
+        badge.textContent = 'IMG';
+        preview.appendChild(badge);
+      }
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'fvf-report-list-text-badge';
+      badge.textContent = 'TXT';
+      preview.appendChild(badge);
+    }
+
+    const { title, meta } = _batchReportDescribeItem(item);
+    const info = document.createElement('div');
+    info.className = 'fvf-report-list-info';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'fvf-report-list-item-title';
+    titleEl.textContent = title;
+    const metaEl = document.createElement('div');
+    metaEl.className = 'fvf-report-list-item-meta';
+    metaEl.textContent = meta;
+    info.appendChild(titleEl);
+    info.appendChild(metaEl);
+
+    const controls = document.createElement('div');
+    controls.className = 'fvf-report-list-controls';
+
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = `fvf-report-list-mark-btn is-ai${isAi ? ' is-selected' : ''}`;
+    aiBtn.textContent = 'AI';
+    aiBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      _batchReportSetItemLabelByKey(item.key, 1, row);
+    });
+
+    const authBtn = document.createElement('button');
+    authBtn.type = 'button';
+    authBtn.className = `fvf-report-list-mark-btn is-authentic${!isAi ? ' is-selected' : ''}`;
+    authBtn.textContent = 'Auth';
+    authBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      _batchReportSetItemLabelByKey(item.key, 0, row);
+    });
+
+    const remBtn = document.createElement('button');
+    remBtn.type = 'button';
+    remBtn.className = 'fvf-report-list-remove-btn';
+    remBtn.textContent = '×';
+    remBtn.title = 'Remove mark';
+    remBtn.setAttribute('aria-label', 'Remove mark');
+    remBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rowRect = row.getBoundingClientRect();
+      _batchReportRemoveItemByKey(item.key, null);
+      _batchReportTriggerSmoke(null, isAi ? 'ai' : 'authentic', rowRect);
+    });
+
+    controls.appendChild(aiBtn);
+    controls.appendChild(authBtn);
+    controls.appendChild(remBtn);
+
+    row.appendChild(preview);
+    row.appendChild(info);
+    row.appendChild(controls);
+
+    row.addEventListener('mouseenter', () => {
+      const linkedEl = batchReportMode.keyToEl.get(item.key);
+      if (linkedEl && linkedEl.isConnected) {
+        _batchReportRenderHoverOutlines([{ el: linkedEl, kind: item.modality }], false);
+      }
+    });
+    row.addEventListener('mouseleave', () => {
+      _batchReportClearHoverOutlines();
+    });
+
+    scrollEl.appendChild(row);
+  }
+}
+
+function _batchReportOpenListPopup({ pinned = false } = {}) {
+  _batchReportCancelListHoverClose();
+
+  if (batchReportMode.listBackdropEl && batchReportMode.listBackdropEl.isConnected) {
+    if (pinned) {
+      batchReportMode.listPinned = true;
+      batchReportMode.listBackdropEl.classList.add('is-pinned');
+    }
+    _batchReportRenderListModalBody();
+    return;
+  }
+
+  batchReportMode.listPinned = Boolean(pinned);
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'fvf-report-mode-list-backdrop';
+  if (batchReportMode.listPinned) {
+    backdrop.classList.add('is-pinned');
+  }
+
+  const modal = document.createElement('div');
+  modal.id = 'fvf-report-mode-list-modal';
+
+  const header = document.createElement('div');
+  header.className = 'fvf-report-list-header';
+
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'fvf-report-list-title-wrap';
+  const title = document.createElement('div');
+  title.className = 'fvf-report-list-title';
+  title.textContent = 'Marked Elements';
+  const sub = document.createElement('div');
+  sub.className = 'fvf-report-list-subtitle';
+  titleWrap.appendChild(title);
+  titleWrap.appendChild(sub);
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'fvf-report-list-close';
+  closeBtn.textContent = '×';
+  closeBtn.title = 'Close list';
+  closeBtn.setAttribute('aria-label', 'Close marked elements list');
+  closeBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const closeRect = closeBtn.getBoundingClientRect();
+    _batchReportTriggerFlame(null, 'toolbar', closeRect);
+    _batchReportCloseListPopup();
+  });
+
+  header.appendChild(titleWrap);
+  header.appendChild(closeBtn);
+
+  const scroll = document.createElement('div');
+  scroll.className = 'fvf-report-list-scroll';
+
+  modal.appendChild(header);
+  modal.appendChild(scroll);
+  backdrop.appendChild(modal);
+
+  modal.addEventListener('mouseenter', () => {
+    _batchReportCancelListHoverClose();
+  });
+  modal.addEventListener('mouseleave', () => {
+    if (!batchReportMode.listPinned) {
+      _batchReportScheduleListHoverClose();
+    }
+  });
+
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop && batchReportMode.listPinned) {
+      e.preventDefault();
+      e.stopPropagation();
+      _batchReportCloseListPopup();
+    }
+  });
+
+  document.documentElement.appendChild(backdrop);
+  batchReportMode.listBackdropEl = backdrop;
+  batchReportMode.listModalEl = modal;
+  _batchReportRenderListModalBody();
+}
+
+function _batchReportSetUseWebpageMode(enabled, fxEl = null) {
+  batchReportMode.useWebpageMode = Boolean(enabled);
+  if (batchReportMode.useWebpageMode) {
+    _batchReportClearHoverOutlines();
+  }
+  if (batchReportMode.webpageBtnEl) {
+    batchReportMode.webpageBtnEl.classList.toggle('is-active', batchReportMode.useWebpageMode);
+    batchReportMode.webpageBtnEl.setAttribute('aria-pressed', batchReportMode.useWebpageMode ? 'true' : 'false');
+  }
+  if (fxEl) {
+    _batchReportTriggerFlame(fxEl, 'toolbar');
+  }
+  if (ext?.runtime?.sendMessage) {
+    ext.runtime.sendMessage({
+      type: 'SET_BATCH_REPORT_USE_WEBPAGE',
+      useWebpageMode: batchReportMode.useWebpageMode
+    }).catch(() => {});
+  }
+}
+
+async function _batchReportSyncSessionFromBackground() {
+  if (!ext?.runtime?.sendMessage) return;
+  if (isBellowsCollectorActive()) return;
+  if (document.documentElement && document.documentElement.dataset.fvfOnboarding === 'true') return;
+  try {
+    const res = await ext.runtime.sendMessage({ type: 'GET_BATCH_REPORT_SESSION' });
+    if (res && res.active && res.session) {
+      activateBatchReportMode({
+        sourceTabId: res.session.sourceTabId ?? null,
+        session: res.session
+      });
+    } else if ((!res || !res.active) && batchReportMode.active) {
+      exitBatchReportMode({ skipNotify: true });
+    }
+  } catch (_) {}
+}
+
+function exitBatchReportMode({ skipNotify = false, keepFxLayer = false } = {}) {
   if (!batchReportMode.active) return;
   batchReportMode.active = false;
   batchReportMode.submitting = false;
+  batchReportMode.useWebpageMode = false;
+
+  if (!skipNotify && ext?.runtime?.sendMessage) {
+    ext.runtime.sendMessage({ type: 'EXIT_BATCH_REPORT_MODE' }).catch(() => {});
+  }
 
   if (batchReportMode.emberRaf != null) {
     cancelAnimationFrame(batchReportMode.emberRaf);
@@ -5060,6 +5766,14 @@ function exitBatchReportMode() {
     cancelAnimationFrame(batchReportMode.repositionRaf);
     batchReportMode.repositionRaf = null;
   }
+  if (batchReportMode.rebindTimer != null) {
+    clearTimeout(batchReportMode.rebindTimer);
+    batchReportMode.rebindTimer = null;
+  }
+  if (batchReportMode.rebindObserver) {
+    try { batchReportMode.rebindObserver.disconnect(); } catch (_) {}
+    batchReportMode.rebindObserver = null;
+  }
 
   while (batchReportMode.cleanupFns.length > 0) {
     const fn = batchReportMode.cleanupFns.pop();
@@ -5067,22 +5781,37 @@ function exitBatchReportMode() {
   }
 
   _batchReportCloseAmbiguityPicker();
+  _batchReportCloseListPopup();
 
   for (const overlay of batchReportMode.overlayRefs.values()) {
     if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
   }
   batchReportMode.overlayRefs.clear();
-  batchReportMode.trackedEls.clear();
-  batchReportMode.elToRecord = new WeakMap();
+  batchReportMode.itemsByKey.clear();
+  batchReportMode.keyToEl.clear();
+  batchReportMode.elToKey = new WeakMap();
 
-  for (const el of [batchReportMode.frameEl, batchReportMode.emberCanvas, batchReportMode.hudEl]) {
+  for (const el of [batchReportMode.frameEl, batchReportMode.emberCanvas, batchReportMode.dockEl, batchReportMode.hudEl]) {
     if (el && el.parentNode) el.parentNode.removeChild(el);
   }
+  if (!keepFxLayer && batchReportMode.fxLayerEl && batchReportMode.fxLayerEl.parentNode) {
+    const staleFx = batchReportMode.fxLayerEl;
+    setTimeout(() => {
+      if (!batchReportMode.active && staleFx.parentNode && staleFx.childElementCount === 0) {
+        staleFx.parentNode.removeChild(staleFx);
+      }
+    }, 1250);
+  }
+
   batchReportMode.frameEl = null;
   batchReportMode.emberCanvas = null;
+  batchReportMode.dockEl = null;
+  batchReportMode.webpageBoxEl = null;
+  batchReportMode.webpageBtnEl = null;
   batchReportMode.hudEl = null;
   batchReportMode.aiCountEl = null;
   batchReportMode.authenticCountEl = null;
+  batchReportMode.countersEl = null;
   batchReportMode.submitBtnEl = null;
   batchReportMode.closeBtnEl = null;
 
@@ -5093,18 +5822,47 @@ function exitBatchReportMode() {
 
 function activateBatchReportMode(config = {}) {
   if (isBellowsCollectorActive()) return;
+  const session = config.session && typeof config.session === 'object' ? config.session : null;
+
   if (batchReportMode.active) {
     batchReportMode.sourceTabId = config.sourceTabId ?? batchReportMode.sourceTabId;
+    if (session) {
+      batchReportMode.useWebpageMode = Boolean(session.useWebpageMode);
+      if (batchReportMode.webpageBtnEl) {
+        batchReportMode.webpageBtnEl.classList.toggle('is-active', batchReportMode.useWebpageMode);
+        batchReportMode.webpageBtnEl.setAttribute('aria-pressed', batchReportMode.useWebpageMode ? 'true' : 'false');
+      }
+      if (Array.isArray(session.items)) {
+        batchReportMode.itemsByKey.clear();
+        batchReportMode.keyToEl.clear();
+        batchReportMode.elToKey = new WeakMap();
+        for (const it of session.items) {
+          if (it && it.key) batchReportMode.itemsByKey.set(it.key, it);
+        }
+        _batchReportRebindDomElements();
+        _batchReportSyncOverlays();
+        if (batchReportMode.listModalEl) _batchReportRenderListModalBody();
+      }
+    }
     return;
   }
 
   batchReportMode.active = true;
   batchReportMode.submitting = false;
+  batchReportMode.useWebpageMode = Boolean(session?.useWebpageMode);
   batchReportMode.sourceTabId = config.sourceTabId ?? null;
-  batchReportMode.elToRecord = new WeakMap();
-  batchReportMode.trackedEls = new Set();
+  batchReportMode.elToKey = new WeakMap();
+  batchReportMode.keyToEl = new Map();
+  batchReportMode.itemsByKey = new Map();
+  if (session && Array.isArray(session.items)) {
+    for (const it of session.items) {
+      if (it && it.key) batchReportMode.itemsByKey.set(it.key, it);
+    }
+  }
   batchReportMode.overlayRefs = new Map();
   batchReportMode.cleanupFns = [];
+
+  _batchReportEnsureFxLayer();
 
   const frame = document.createElement('div');
   frame.id = 'fvf-report-mode-frame';
@@ -5116,6 +5874,26 @@ function activateBatchReportMode(config = {}) {
   document.documentElement.appendChild(canvas);
   batchReportMode.emberCanvas = canvas;
   _startBatchReportEmbers(canvas);
+
+  const dock = document.createElement('div');
+  dock.id = 'fvf-report-mode-dock';
+
+  const webpageBox = document.createElement('div');
+  webpageBox.id = 'fvf-report-mode-webpage-box';
+  const webpageBtn = document.createElement('button');
+  webpageBtn.type = 'button';
+  webpageBtn.className = `fvf-report-mode-webpage-btn${batchReportMode.useWebpageMode ? ' is-active' : ''}`;
+  webpageBtn.textContent = 'Use webpage';
+  webpageBtn.setAttribute('aria-pressed', batchReportMode.useWebpageMode ? 'true' : 'false');
+  webpageBtn.title = 'Temporarily pause marking so left and right clicks work normally on the webpage';
+  webpageBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    _batchReportSetUseWebpageMode(!batchReportMode.useWebpageMode, webpageBtn);
+  });
+  webpageBox.appendChild(webpageBtn);
+  batchReportMode.webpageBoxEl = webpageBox;
+  batchReportMode.webpageBtnEl = webpageBtn;
 
   const hud = document.createElement('div');
   hud.id = 'fvf-report-mode-hud';
@@ -5132,7 +5910,9 @@ function activateBatchReportMode(config = {}) {
   closeBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    exitBatchReportMode();
+    const closeRect = closeBtn.getBoundingClientRect();
+    _batchReportTriggerFlame(null, 'toolbar', closeRect);
+    exitBatchReportMode({ keepFxLayer: true });
   });
   batchReportMode.closeBtnEl = closeBtn;
 
@@ -5152,6 +5932,7 @@ function activateBatchReportMode(config = {}) {
 
   const counters = document.createElement('div');
   counters.className = 'fvf-report-mode-counters';
+  counters.title = 'Hover to preview marked elements, click to edit marks';
   const aiCountEl = document.createElement('div');
   aiCountEl.className = 'fvf-report-mode-count is-ai';
   aiCountEl.textContent = '0 AI';
@@ -5160,6 +5941,24 @@ function activateBatchReportMode(config = {}) {
   authCountEl.textContent = '0 Auth';
   counters.appendChild(aiCountEl);
   counters.appendChild(authCountEl);
+  counters.addEventListener('mouseenter', () => {
+    _batchReportCancelListHoverClose();
+    if (!batchReportMode.listPinned) {
+      _batchReportOpenListPopup({ pinned: false });
+    }
+  });
+  counters.addEventListener('mouseleave', () => {
+    if (!batchReportMode.listPinned) {
+      _batchReportScheduleListHoverClose();
+    }
+  });
+  counters.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    _batchReportTriggerFlame(counters, 'toolbar');
+    _batchReportOpenListPopup({ pinned: true });
+  });
+  batchReportMode.countersEl = counters;
   batchReportMode.aiCountEl = aiCountEl;
   batchReportMode.authenticCountEl = authCountEl;
 
@@ -5181,12 +5980,43 @@ function activateBatchReportMode(config = {}) {
   hud.appendChild(leftSection);
   hud.appendChild(rightSection);
 
-  document.documentElement.appendChild(hud);
+  dock.appendChild(webpageBox);
+  dock.appendChild(hud);
+
+  document.documentElement.appendChild(dock);
+  batchReportMode.dockEl = dock;
   batchReportMode.hudEl = hud;
+
+  _batchReportRebindDomElements();
+  _batchReportSyncOverlays();
+
+  [300, 900, 2000].forEach((ms) => {
+    const tid = setTimeout(() => {
+      if (batchReportMode.active && batchReportMode.itemsByKey.size > 0) {
+        _batchReportRebindDomElements();
+        _batchReportSyncOverlays();
+      }
+    }, ms);
+    batchReportMode.cleanupFns.push(() => clearTimeout(tid));
+  });
+
+  if (typeof MutationObserver === 'function' && document.body) {
+    const mo = new MutationObserver(() => {
+      if (batchReportMode.active && batchReportMode.itemsByKey.size > 0) {
+        _batchReportScheduleRebindSoon();
+      }
+    });
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset'] });
+    batchReportMode.rebindObserver = mo;
+  }
 
   const onMouseMove = (e) => {
     if (!batchReportMode.active) return;
-    if (batchReportMode.pickerBackdropEl) return;
+    if (batchReportMode.useWebpageMode) {
+      _batchReportClearHoverOutlines();
+      return;
+    }
+    if (batchReportMode.pickerBackdropEl || batchReportMode.listBackdropEl) return;
     if (_isBatchReportUiNode(e.target)) {
       _batchReportClearHoverOutlines();
       return;
@@ -5196,7 +6026,7 @@ function activateBatchReportMode(config = {}) {
     if (batchReportMode.hoverRaf != null) return;
     batchReportMode.hoverRaf = requestAnimationFrame(() => {
       batchReportMode.hoverRaf = null;
-      if (!batchReportMode.active || batchReportMode.pickerBackdropEl) return;
+      if (!batchReportMode.active || batchReportMode.useWebpageMode || batchReportMode.pickerBackdropEl || batchReportMode.listBackdropEl) return;
       const cands = _batchReportGetTargetCandidatesAtPoint(cx, cy);
       _batchReportRenderHoverOutlines(cands, false);
     });
@@ -5205,6 +6035,8 @@ function activateBatchReportMode(config = {}) {
   const onClick = (e) => {
     if (!batchReportMode.active) return;
     if (_isBatchReportUiNode(e.target)) return;
+    if (batchReportMode.useWebpageMode) return;
+    if (batchReportMode.listPinned && batchReportMode.listBackdropEl) return;
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -5218,6 +6050,8 @@ function activateBatchReportMode(config = {}) {
       e.preventDefault();
       return;
     }
+    if (batchReportMode.useWebpageMode) return;
+    if (batchReportMode.listPinned && batchReportMode.listBackdropEl) return;
     e.preventDefault();
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
@@ -5233,6 +6067,8 @@ function activateBatchReportMode(config = {}) {
       e.stopPropagation();
       if (batchReportMode.pickerBackdropEl) {
         _batchReportCloseAmbiguityPicker();
+      } else if (batchReportMode.listBackdropEl) {
+        _batchReportCloseListPopup();
       } else {
         exitBatchReportMode();
       }
@@ -5886,7 +6722,7 @@ if (ext && ext.storage && ext.storage.onChanged) {
   ext.storage.onChanged.addListener((changes) => {
     const classificationKeys = ['enabled', 'altTextOnly', 'ignoreSmallImages', 'investigator', 'minImageDimension', 'minTextLength'];
     const visualKeys = ['blurAmount', 'borderMultiplier', 'borderColor', 'textBlurAmount', 'textStrikethroughEnabled', 'imageAiThreshold', 'textAiThreshold', 'cornerDockedBadge'];
-    const performanceKeys = ['classificationDelay', 'verboseLogs', 'lazyLoad', 'imageCaptureQuality', 'miniBatchSize'];
+    const performanceKeys = ['classificationDelay', 'verboseLogs', 'lazyLoad', 'imageCaptureQuality', 'miniBatchSize', 'disableOptionParticles'];
 
     const ensembleChanged = Object.prototype.hasOwnProperty.call(changes, 'ensembleConfigsV2');
     let handledByEnsemble = false;
@@ -6202,15 +7038,30 @@ function findReportTextCandidates(x, y, directTarget) {
       const isTextTracked = (res && res.modality === 'text') || textItemFullContent.has(itemId);
       if (!isTextTracked) continue;
       const els = entry instanceof Set ? Array.from(entry) : [entry];
+      let bestEl = null;
+      let bestHitRank = 0;
       for (const el of els) {
         if (!el || !el.isConnected) continue;
         if (typeof el.closest === 'function' && el.closest('#fvf-community-report-backdrop')) continue;
+        const containsDirect = Boolean(
+          directTarget && (el === directTarget || (typeof el.contains === 'function' && el.contains(directTarget)))
+        );
         const r = el.getBoundingClientRect();
-        if (rectContainsOrNearPoint(r, x, y, 4)) {
-          const fullText = textItemFullContent.get(itemId) || getNormalizedTextFromElement(el);
-          pushTextCandidate(fullText, el, itemId, 420);
-          break;
+        const exactHit = rectContainsOrNearPoint(r, x, y, 0);
+        const nearHit = !exactHit && rectContainsOrNearPoint(r, x, y, 4);
+        if (!containsDirect && !exactHit && !nearHit) continue;
+        const rank = (containsDirect ? 4 : 0) + (exactHit ? 2 : 1);
+        if (rank > bestHitRank) {
+          bestHitRank = rank;
+          bestEl = el;
+          if (rank === 6) break;
         }
+      }
+      if (bestEl) {
+        const elText = els.length > 1
+          ? getNormalizedTextFromElement(bestEl)
+          : (textItemFullContent.get(itemId) || getNormalizedTextFromElement(bestEl));
+        pushTextCandidate(elText, bestEl, itemId, 420);
       }
     }
   }

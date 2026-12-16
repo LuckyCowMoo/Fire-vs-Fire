@@ -186,7 +186,8 @@ const FALLBACK_CATALOG = {
       label: 'AI generated',
       default_threshold: 0.75,
       default_color: '#FF4D1C',
-      download_size: '192 MB',
+      size_mb: 93.8,
+      download_size: '94 MB',
       ram_size: '1.2 GB VRAM / RAM',
       tagline: 'local AI Image classifier',
       description: 'Our flagship first-party AI image classifier.'
@@ -203,40 +204,43 @@ const FALLBACK_CATALOG = {
       label: 'AI generated',
       default_threshold: 0.75,
       default_color: '#FF2E00',
-      download_size: '207 MB',
+      size_mb: 101.2,
+      download_size: '101 MB',
       ram_size: '1.5 GB VRAM / RAM',
       tagline: '24-Ch FFT + ForensicNeXt Image Classifier',
       description: 'Next-gen 24-channel FFT & ForensicNeXt AI image classifier with ConvNeXt-V2 Base.'
     },
     {
       id: 'fvf_heimdall04_b',
-      name: 'FvF Heimdall 4.1',
-      version: '4.1.0',
+      name: 'FvF Heimdall 4.3',
+      version: '4.3.0',
       modality: 'image',
       status: 'available',
       recommended: true,
       is_ai_detector: true,
-      category_name: 'FvF Heimdall 4.1',
+      category_name: 'FvF Heimdall 4.3',
       label: 'AI generated',
       default_threshold: 0.75,
       default_color: '#FF0055',
-      download_size: '198 MB',
-      ram_size: '1.5 GB VRAM / RAM',
+      size_mb: 116.2,
+      download_size: '116 MB',
+      ram_size: '1.2 GB VRAM / RAM',
       tagline: 'Calibrated Anti-False-Positive AI Detector',
-      description: 'FvF Heimdall 4.1 (v4.1.0, Epoch 13) trained with Wild-Web CDN distortion invariance and community misclassification reports.'
+      description: 'FvF Heimdall 4.3 (v4.3.0, Epoch 13) trained with Wild-Web CDN distortion invariance and 590 community misclassification reports.'
     },
     {
       id: 'res_net50_spider',
-      name: 'ResNet 50 - Spider',
+      name: 'FvF Spider',
       version: '1.0.0',
       modality: 'image',
       status: 'available',
       is_ai_detector: false,
-      category_name: 'ResNet50 Spider',
+      category_name: 'FvF Spider',
       label: 'Spider',
       default_threshold: 0.75,
       default_color: '#FFB020',
-      download_size: '90 MB',
+      size_mb: 22.6,
+      download_size: '23 MB',
       ram_size: '450 MB VRAM / RAM',
       tagline: 'Detects spiders',
       description: 'Detects real and illustrated spiders on web pages.'
@@ -540,6 +544,9 @@ function updateNativeHostUI() {
 async function checkBridgeAndNativeStatus() {
   const pingRes = await sendBridgeMessage('PING', {}, 2000).catch(() => ({ ok: false }));
   extensionConnected = Boolean(pingRes && pingRes.ok);
+  if (pingRes && pingRes.platformOs) {
+    applyDetectedPlatformOS(pingRes.platformOs);
+  }
 
   if (extensionConnected) {
     const hostRes = await sendBridgeMessage('CHECK_NATIVE_HOST', {}, 3000).catch(() => ({ connected: false }));
@@ -582,6 +589,18 @@ function buildRenderFingerprint() {
     .join('|');
 }
 
+function normalizeCatalogModels(catalog) {
+  if (!catalog || !Array.isArray(catalog.models)) return catalog;
+  catalog.models.forEach((m) => {
+    if (!m || typeof m !== 'object') return;
+    if (m.id === 'res_net50_spider') {
+      m.name = 'FvF Spider';
+      m.category_name = 'FvF Spider';
+    }
+  });
+  return catalog;
+}
+
 let isCatalogLoading = false;
 
 async function loadOfficialModelsCatalog(force = false) {
@@ -592,7 +611,7 @@ async function loadOfficialModelsCatalog(force = false) {
     try {
       const res = await sendBridgeMessage('GET_OFFICIAL_CATALOG', { force }, 10000);
       if (res && res.ok && res.catalog && Array.isArray(res.catalog.models)) {
-        officialCatalog = res.catalog;
+        officialCatalog = normalizeCatalogModels(res.catalog);
         extensionConnected = true;
         nativeHostConnected = Boolean(res.nativeConnected);
 
@@ -608,7 +627,9 @@ async function loadOfficialModelsCatalog(force = false) {
                 modality: (cls.modalities && cls.modalities[0]) || 'image',
                 status: 'available',
                 recommended: cls.id === 'fvf_heimdall04_b',
-                is_ai_detector: (cls.label || '').toLowerCase() !== 'spider',
+                is_ai_detector: !['spider', 'object', 'custom'].includes((cls.label || '').toLowerCase()),
+                is_bellows: Boolean(cls.is_bellows),
+                is_local_dropin: !Boolean(cls.is_bellows),
                 category_name: cls.name || cls.id,
                 label: cls.label || 'AI generated',
                 default_threshold: 0.75,
@@ -658,7 +679,7 @@ async function loadOfficialModelsCatalog(force = false) {
       if (resp && resp.ok) {
         const data = await resp.json();
         if (data && Array.isArray(data.models)) {
-          officialCatalog = data;
+          officialCatalog = normalizeCatalogModels(data);
           const fp = buildRenderFingerprint();
           if (activeDownloads.size === 0 && activeHolds.size === 0 && fp !== lastRenderFingerprint) {
             renderModalityQuadrants();
@@ -671,7 +692,7 @@ async function loadOfficialModelsCatalog(force = false) {
     try {
       const resp = await fetch(`./official_models.json?_t=${Date.now()}`, { cache: 'no-store' });
       if (resp && resp.ok) {
-        officialCatalog = await resp.json();
+        officialCatalog = normalizeCatalogModels(await resp.json());
       }
     } catch (_) {}
 
@@ -896,6 +917,7 @@ function createModelTileElement(model) {
         activeHolds.delete(model.id);
         unBtn.classList.remove('holding');
         unBtn.classList.add('deleted');
+        window.FvfEffects?.spawnSmokeBehindComponent?.(tile, { isMaster: true });
         uninstallSingleModel(model.id);
       }, HOLD_DURATION_MS);
     };
@@ -962,47 +984,50 @@ function renderModalityQuadrants() {
     `;
 
     const listEl = quadrantEl.querySelector('.quadrant-models-list');
-    const bellowsModels = visibleModels.filter((m) => m.is_bellows || String(m.id || '').startsWith('bellows_'));
-    const officialModels = visibleModels.filter((m) => !(m.is_bellows || String(m.id || '').startsWith('bellows_')));
-    const { best, past } = splitModalityShelves(officialModels, quad.modality);
+    const isDetectedOther = (m) => Boolean(
+      m.is_bellows ||
+      String(m.id || '').startsWith('bellows_') ||
+      m.is_local_dropin ||
+      m.version === '1.0.0-local'
+    );
+    const detectedOtherModels = visibleModels.filter(isDetectedOther);
+    const officialPool = visibleModels.filter((m) => !isDetectedOther(m));
+    const contentModels = officialPool.filter((m) => m.is_ai_detector === false);
+    const aiOfficialModels = officialPool.filter((m) => m.is_ai_detector !== false);
+    const { best, past } = splitModalityShelves(aiOfficialModels, quad.modality);
+
+    const appendShelf = (labelText, tileModels, labelColor = '') => {
+      if (!tileModels || tileModels.length === 0) return;
+      const shelf = document.createElement('div');
+      shelf.className = 'modality-shelf';
+      const labelEl = document.createElement('div');
+      labelEl.className = 'modality-shelf-label';
+      if (labelColor) labelEl.style.color = labelColor;
+      labelEl.textContent = labelText;
+      const gridEl = document.createElement('div');
+      gridEl.className = 'modality-shelf-grid';
+      tileModels.forEach((m) => {
+        gridEl.appendChild(createModelTileElement(m));
+      });
+      shelf.appendChild(labelEl);
+      shelf.appendChild(gridEl);
+      listEl.appendChild(shelf);
+    };
 
     if (best) {
-      const bestShelf = document.createElement('div');
-      bestShelf.className = 'modality-shelf';
-      bestShelf.innerHTML = `
-        <div class="modality-shelf-label">Current best performing model</div>
-        <div class="modality-shelf-grid"></div>
-      `;
-      bestShelf.querySelector('.modality-shelf-grid').appendChild(createModelTileElement(best));
-      listEl.appendChild(bestShelf);
+      appendShelf('Current best performing model', [best]);
     }
 
-    if (bellowsModels.length > 0) {
-      const bellowsShelf = document.createElement('div');
-      bellowsShelf.className = 'modality-shelf';
-      bellowsShelf.innerHTML = `
-        <div class="modality-shelf-label" style="color: #6ee7b7;">Your Bellows Classifiers</div>
-        <div class="modality-shelf-grid"></div>
-      `;
-      const bellowsGrid = bellowsShelf.querySelector('.modality-shelf-grid');
-      bellowsModels.forEach((model) => {
-        bellowsGrid.appendChild(createModelTileElement(model));
-      });
-      listEl.appendChild(bellowsShelf);
+    if (detectedOtherModels.length > 0) {
+      appendShelf('Your Bellows & Custom Classifiers', detectedOtherModels, '#6ee7b7');
+    }
+
+    if (contentModels.length > 0) {
+      appendShelf('Content classifiers', contentModels);
     }
 
     if (past.length > 0) {
-      const pastShelf = document.createElement('div');
-      pastShelf.className = 'modality-shelf';
-      pastShelf.innerHTML = `
-        <div class="modality-shelf-label">Past models</div>
-        <div class="modality-shelf-grid"></div>
-      `;
-      const pastGrid = pastShelf.querySelector('.modality-shelf-grid');
-      past.forEach((model) => {
-        pastGrid.appendChild(createModelTileElement(model));
-      });
-      listEl.appendChild(pastShelf);
+      appendShelf('Past models', past);
     }
 
     container.appendChild(quadrantEl);
@@ -1045,7 +1070,10 @@ function handleDownloadProgressEvent(progress) {
   if (dlBtn) dlBtn.hidden = true;
   if (updBtn) updBtn.hidden = true;
   if (unBtn) unBtn.hidden = true;
-  if (wrap) wrap.hidden = false;
+  if (wrap) {
+    wrap.hidden = false;
+    window.FvfEffects?.syncProgressSparks?.();
+  }
 
   const modelObj = (officialCatalog?.models || []).find((m) => m.id === modelId);
   const catalogTotalMb = modelObj?.size_mb
@@ -1063,10 +1091,12 @@ function handleDownloadProgressEvent(progress) {
   }
 
   let percent = 0;
-  if (progress.percent != null && Number.isFinite(progress.percent)) {
+  if (progress.percent === 100 || (mbTotal > 0 && mbDone >= mbTotal && progress.percent != null && progress.percent >= 100)) {
+    percent = 100;
+  } else if (mbTotal > 0 && progress.bytesDownloaded != null) {
+    percent = Math.min(99, Math.max(0, Math.round((mbDone / mbTotal) * 100)));
+  } else if (progress.percent != null && Number.isFinite(progress.percent)) {
     percent = Math.min(100, Math.max(0, Math.round(progress.percent)));
-  } else if (mbTotal > 0) {
-    percent = Math.min(100, Math.max(0, Math.round((mbDone / mbTotal) * 100)));
   }
 
   if (percent >= 100 || progress.percent === 100) {
@@ -1089,6 +1119,14 @@ function handleDownloadProgressEvent(progress) {
       label.textContent = progress.status;
     } else {
       label.textContent = `${percent}%`;
+    }
+  }
+
+  if (wrap && !wrap.hidden) {
+    if (percent >= 100) {
+      window.FvfEffects?.emitProgressCompletionBurst?.(wrap);
+    } else {
+      window.FvfEffects?.syncProgressSparks?.();
     }
   }
 }
@@ -1156,7 +1194,10 @@ async function downloadSingleModel(modelId, { forceDownload = false } = {}) {
   if (unBtn) {
     unBtn.hidden = true;
   }
-  if (wrap) wrap.hidden = false;
+  if (wrap) {
+    wrap.hidden = false;
+    window.FvfEffects?.syncProgressSparks?.();
+  }
   if (fill) fill.style.width = '0%';
   if (pct) pct.textContent = '0%';
     const modelObj = (officialCatalog?.models || []).find((m) => m.id === modelId);
@@ -1587,39 +1628,141 @@ function initVolumetric3DEffects() {
 // INITIALIZE APP & EVENT LISTENERS
 // ============================================================================
 
-function isMacOSPlatform() {
+let resolvedPlatformOS = '';
+let userOverrodePlatformOS = false;
+
+function normalizePlatformOS(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'mac' || s.includes('mac') || s.includes('darwin')) return 'mac';
+  if (s === 'win' || s.includes('win')) return 'win';
+  return '';
+}
+
+function getSyncPlatformOS() {
   const platform =
     (navigator.userAgentData && navigator.userAgentData.platform) ||
     navigator.platform ||
     navigator.userAgent ||
     '';
-  return /mac/i.test(platform);
+  return normalizePlatformOS(platform) || 'win';
+}
+
+function isMacOSPlatform() {
+  if (!resolvedPlatformOS) {
+    resolvedPlatformOS = getSyncPlatformOS();
+  }
+  return resolvedPlatformOS === 'mac';
+}
+
+function applyDetectedPlatformOS(rawOs) {
+  if (userOverrodePlatformOS) return;
+  const norm = normalizePlatformOS(rawOs);
+  if (norm && norm !== resolvedPlatformOS) {
+    resolvedPlatformOS = norm;
+    updateNativeHostInstallInstructions();
+    const openClassifiersFolderBtn = document.getElementById('open-classifiers-folder-btn');
+    if (openClassifiersFolderBtn) {
+      openClassifiersFolderBtn.textContent = isMacOSPlatform()
+        ? 'Open native/classifiers in Finder'
+        : 'Open native/classifiers in File Explorer';
+    }
+  }
+}
+
+async function detectAuthoritativePlatformOS() {
+  try {
+    if (typeof browser !== 'undefined' && browser.runtime && typeof browser.runtime.getPlatformInfo === 'function') {
+      const info = await browser.runtime.getPlatformInfo();
+      if (info && info.os) { applyDetectedPlatformOS(info.os); return; }
+    }
+    if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getPlatformInfo === 'function') {
+      const info = await new Promise((resolve) => {
+        try { chrome.runtime.getPlatformInfo((res) => resolve(res)); } catch (_) { resolve(null); }
+      });
+      if (info && info.os) { applyDetectedPlatformOS(info.os); return; }
+    }
+    if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {
+      const hints = await navigator.userAgentData.getHighEntropyValues(['platform']).catch(() => null);
+      if (hints && hints.platform) { applyDetectedPlatformOS(hints.platform); }
+    }
+    const bridgeInfo = await sendBridgeMessage('GET_PLATFORM_INFO', {}, 1500).catch(() => null);
+    if (bridgeInfo && bridgeInfo.os) {
+      applyDetectedPlatformOS(bridgeInfo.os);
+    }
+  } catch (_) {}
 }
 
 function updateNativeHostInstallInstructions() {
-  if (!isMacOSPlatform()) return;
+  const isMac = isMacOSPlatform();
   const heading = document.getElementById('native-install-heading');
   const step1Title = document.getElementById('native-step1-title');
   const step1Desc = document.getElementById('native-step1-desc');
   const step2Title = document.getElementById('native-step2-title');
   const step2Desc = document.getElementById('native-step2-desc');
+  const switchBtn = document.getElementById('native-platform-switch');
+  const platformBadge = document.getElementById('native-platform-badge');
+  const inlineToggle = document.getElementById('native-platform-toggle-inline');
 
-  if (heading) {
-    heading.textContent = 'How to Install in Finder on macOS (2 Quick Steps)';
+  if (switchBtn) {
+    switchBtn.textContent = isMac ? 'Switch to Windows steps' : 'Switch to macOS steps';
   }
-  if (step1Title) {
-    step1Title.textContent = 'Unzip the downloaded file';
+  if (platformBadge) {
+    platformBadge.textContent = isMac
+      ? 'Apple macOS detected — includes Apple Silicon & Intel setup GUI'
+      : 'Windows detected — includes Fire vs Fire Setup GUI installer';
   }
-  if (step1Desc) {
-    step1Desc.innerHTML =
-      'Open your <code>Downloads</code> folder and double-click <code>FireVsFire-NativeHost.zip</code> in Finder to extract it.';
+  if (inlineToggle) {
+    inlineToggle.textContent = isMac ? 'Using Windows?' : 'Using macOS?';
   }
-  if (step2Title) {
-    step2Title.innerHTML = 'Open <code>install APPLE FireVsFire-NativeHost.command</code> (One-Time Approval)';
+
+  if (isMac) {
+    if (heading) {
+      heading.textContent = 'How to Install in Finder on macOS (2 Quick Steps)';
+    }
+    if (step1Title) {
+      step1Title.textContent = 'Extract the downloaded file';
+    }
+    if (step1Desc) {
+      step1Desc.innerHTML =
+        'Open your <code>Downloads</code> folder in Finder. If your browser didn’t extract it automatically (Safari unzips automatically), double-click <code>FireVsFire-NativeHost.zip</code> to open the folder.';
+    }
+    if (step2Title) {
+      step2Title.innerHTML = 'Open <code>install APPLE FireVsFire-NativeHost.command</code> (One-Time Approval)';
+    }
+    if (step2Desc) {
+      step2Desc.innerHTML =
+        'Inside the extracted folder, double-click <strong>install APPLE FireVsFire-NativeHost.command</strong>. If macOS says it wasn’t opened, click <strong>Done</strong>, open <strong>System Settings → Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong> (confirm with Touch ID or password) — the <strong>Fire vs Fire Setup</strong> window will handle the rest automatically.';
+    }
+  } else {
+    if (heading) {
+      heading.textContent = 'How to Install in File Explorer (2 Quick Steps)';
+    }
+    if (step1Title) {
+      step1Title.textContent = 'Extract the downloaded ZIP';
+    }
+    if (step1Desc) {
+      step1Desc.innerHTML =
+        'Open your <code>Downloads</code> folder, right-click <code>FireVsFire-NativeHost.zip</code>, and choose <strong>Extract All…</strong>.';
+    }
+    if (step2Title) {
+      step2Title.innerHTML = 'Double-click <code>install WINDOWS FireVsFire-NativeHost.bat</code>';
+    }
+    if (step2Desc) {
+      step2Desc.innerHTML =
+        'Inside the extracted folder, double-click <strong>install WINDOWS FireVsFire-NativeHost.bat</strong> in File Explorer — the <strong>Fire vs Fire Setup</strong> window will handle the rest automatically.';
+    }
   }
-  if (step2Desc) {
-    step2Desc.innerHTML =
-      'Inside the extracted folder, right-click (or Control-click) <strong>install APPLE FireVsFire-NativeHost.command</strong> and choose <strong>Open</strong>. If macOS blocks it, go to <strong>System Settings -> Privacy & Security</strong>, click <strong>Open Anyway</strong>, and confirm <strong>Open</strong>.';
+}
+
+function togglePlatformInstructionsManually() {
+  userOverrodePlatformOS = true;
+  resolvedPlatformOS = isMacOSPlatform() ? 'win' : 'mac';
+  updateNativeHostInstallInstructions();
+  const openClassifiersFolderBtn = document.getElementById('open-classifiers-folder-btn');
+  if (openClassifiersFolderBtn) {
+    openClassifiersFolderBtn.textContent = isMacOSPlatform()
+      ? 'Open native/classifiers in Finder'
+      : 'Open native/classifiers in File Explorer';
   }
 }
 
@@ -1628,6 +1771,9 @@ function init() {
   let lastFocusRefreshAt = 0;
 
   updateNativeHostInstallInstructions();
+  detectAuthoritativePlatformOS();
+  document.getElementById('native-platform-switch')?.addEventListener('click', togglePlatformInstructionsManually);
+  document.getElementById('native-platform-toggle-inline')?.addEventListener('click', togglePlatformInstructionsManually);
   initVolumetric3DEffects();
   renderModalityQuadrants();
   requestAnimationFrame(loadWebFontsIfHttp);
@@ -1820,7 +1966,10 @@ function handleImageLibraryProgressEvent(payload) {
   const wrap = document.getElementById(`lib-progress-wrap-${libId}`);
   const fill = document.getElementById(`lib-progress-fill-${libId}`);
   const text = document.getElementById(`lib-progress-text-${libId}`);
-  if (wrap) wrap.hidden = false;
+  if (wrap) {
+    wrap.hidden = false;
+    window.FvfEffects?.syncProgressSparks?.();
+  }
   if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(payload.percent) || 0))}%`;
   if (text) text.textContent = payload.status || `${payload.percent || 0}%`;
 }
@@ -1870,7 +2019,7 @@ function renderImageLibraries() {
         if (lib.folder_exists !== false && (lib.image_count || 0) > 0) {
           const galBtn = document.createElement('button');
           galBtn.type = 'button';
-          galBtn.className = 'btn-fire image-library-btn';
+          galBtn.className = 'btn-ember-outline image-library-btn';
           galBtn.textContent = 'Gallery';
           galBtn.disabled = isBusy;
           galBtn.addEventListener('click', openGallery);
@@ -1878,7 +2027,7 @@ function renderImageLibraries() {
         }
         const remBtn = document.createElement('button');
         remBtn.type = 'button';
-        remBtn.className = 'btn-ember-outline image-library-btn';
+        remBtn.className = 'btn-lib-uninstall image-library-btn';
         remBtn.textContent = 'Remove';
         remBtn.disabled = isBusy;
         remBtn.addEventListener('click', () => uninstallImageLibrary(lib.id));
@@ -1886,7 +2035,7 @@ function renderImageLibraries() {
       } else if (lib.installed) {
         const galBtn = document.createElement('button');
         galBtn.type = 'button';
-        galBtn.className = 'btn-fire image-library-btn';
+        galBtn.className = 'btn-ember-outline image-library-btn';
         galBtn.textContent = 'Gallery';
         galBtn.disabled = isBusy;
         galBtn.addEventListener('click', openGallery);
@@ -1894,7 +2043,7 @@ function renderImageLibraries() {
 
         const unBtn = document.createElement('button');
         unBtn.type = 'button';
-        unBtn.className = 'btn-ember-outline image-library-btn';
+        unBtn.className = 'btn-lib-uninstall image-library-btn';
         unBtn.textContent = 'Uninstall';
         unBtn.disabled = isBusy;
         unBtn.addEventListener('click', () => uninstallImageLibrary(lib.id));

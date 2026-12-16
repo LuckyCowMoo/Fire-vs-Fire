@@ -74,11 +74,21 @@
 
           <div id="native-install-instructions" style="display: none;">
 
-            <h2 id="native-install-heading" style="font-size: 1.35rem; font-weight: 800; margin-bottom: 16px; color: #ffb38a;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px;">
 
-              How to Install in File Explorer (2 Quick Steps)
+              <h2 id="native-install-heading" style="font-size: 1.35rem; font-weight: 800; margin: 0; color: #ffb38a;">
 
-            </h2>
+                How to Install in File Explorer (2 Quick Steps)
+
+              </h2>
+
+              <button type="button" id="native-platform-switch" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); color: #cbd5e1; border-radius: 999px; padding: 4px 12px; font-size: 0.78rem; font-weight: 600; cursor: pointer;">
+
+                Switch to macOS steps
+
+              </button>
+
+            </div>
 
             <div style="display: flex; flex-direction: column; gap: 14px; margin-bottom: 22px;">
 
@@ -165,7 +175,7 @@
 
               <a
 
-                href="https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/FireVsFire-NativeHost.zip"
+                href="https://github.com/LuckyCowMoo/Fire-vs-Fire/releases/download/v2.0/FireVsFire-NativeHost-v2.5.1.zip"
 
                 target="_blank"
 
@@ -186,6 +196,14 @@
                 <span>Choose Models →</span>
 
               </button>
+
+            </div>
+
+            <div id="native-platform-note" style="font-size: 0.84rem; color: var(--text-secondary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+
+              <span id="native-platform-badge">Detected Windows — includes Fire vs Fire Setup GUI installer</span>
+
+              <button type="button" id="native-platform-toggle-inline" style="background: none; border: none; padding: 0; color: #ffb38a; text-decoration: underline; cursor: pointer; font-size: 0.84rem;">Using macOS?</button>
 
             </div>
 
@@ -744,10 +762,15 @@ class BaseClassifier(ABC):
 
       </section>
 
+      <div id="particle-back-layer" class="particle-layer particle-layer--behind" aria-hidden="true"></div>
     </div>
 
+    <svg width="0" height="0" style="position:absolute;pointer-events:none;" aria-hidden="true">
+      <defs id="fvf-heat-defs"></defs>
+    </svg>
+    <div id="particle-layer" class="particle-layer" aria-hidden="true"></div>
 
-
+    <script src="./effects.js?v=1.0.0"></script>
     <script src="./app.js?v=2.2.3"></script>
 
   </body>

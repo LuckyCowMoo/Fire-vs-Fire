@@ -345,8 +345,14 @@ function endClassificationActivity(itemCount = 1) {
   updateToolbarState();
 }
 
+let lastAppliedIconLoading = null;
+
 function setIconLoading(isLoading) {
-  const prefix = isLoading ? 'icons/icon-loading-' : 'icons/icon-';
+  const next = Boolean(isLoading);
+  if (next === lastAppliedIconLoading) return;
+  lastAppliedIconLoading = next;
+
+  const prefix = next ? 'icons/icon-loading-' : 'icons/icon-';
   const iconPaths = {
     16: ext.runtime.getURL(`${prefix}16.png`),
     32: ext.runtime.getURL(`${prefix}32.png`),
@@ -359,11 +365,17 @@ function setIconLoading(isLoading) {
   try {
     const p = iconApi.setIcon({ path: iconPaths }, () => {
       if (ext.runtime.lastError) {
+        lastAppliedIconLoading = null;
         console.warn('[Icon] setIcon notice:', ext.runtime.lastError.message || ext.runtime.lastError);
       }
     });
-    if (p && typeof p.catch === 'function') p.catch(() => {});
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        lastAppliedIconLoading = null;
+      });
+    }
   } catch (e) {
+    lastAppliedIconLoading = null;
     console.error('[Icon] Exception:', e.message, e.stack);
   }
 }
@@ -1261,19 +1273,36 @@ function cancelAllNativeWork(options = {}) {
   setExactRemainingItemCount(0);
 }
 
-Promise.all([
-  ext.storage?.sync?.get ? ext.storage.sync.get(['enabled']).catch(() => ({})) : Promise.resolve({}),
-  ext.storage?.local?.get ? ext.storage.local.get(['enabled']).catch(() => ({})) : Promise.resolve({})
-]).then(([syncRes, localRes]) => {
-  if (localRes && typeof localRes.enabled === 'boolean') {
-    masterEnabled = localRes.enabled;
-  } else if (syncRes && typeof syncRes.enabled === 'boolean') {
-    masterEnabled = syncRes.enabled;
-  }
-  if (!masterEnabled) {
-    cancelAllNativeWork();
-  }
-}).catch(() => {});
+const POPUP_SETTINGS_KEYS = [
+  'enabled',
+  'altTextOnly',
+  'ignoreSmallImages',
+  'investigator',
+  'minImageDimension',
+  'pauseOnBattery',
+  'pauseBelowThreshold',
+  'batteryThreshold',
+  'pauseOnVramPressure',
+  'classificationDelay',
+  'imageCaptureQuality',
+  'verboseLogs',
+  'lazyLoad',
+  'disableUpdateNotifications',
+  'cornerDockedBadge',
+  'enableManualBlurContextMenu',
+  'orangeCategoryHighlights',
+  'disableOptionParticles',
+  'minTextLength',
+  'classifierTimings',
+  'ensembleConfigsV2'
+];
+const POPUP_LOCAL_KEYS = POPUP_SETTINGS_KEYS.concat([
+  'communityReportingEnabled',
+  'communityHfToken',
+  'communityHfUsername',
+  'fvf_last_host_connected'
+]);
+const POPUP_KEY_SET = new Set(POPUP_LOCAL_KEYS);
 
 let powerSettings = {
   pauseOnBattery: false,
@@ -1282,16 +1311,52 @@ let powerSettings = {
   pauseOnVramPressure: false
 };
 
-ext.storage.local.get(['pauseOnBattery', 'pauseBelowThreshold', 'batteryThreshold', 'pauseOnVramPressure']).then((res) => {
-  if (res) {
-    if (typeof res.pauseOnBattery === 'boolean') powerSettings.pauseOnBattery = res.pauseOnBattery;
-    if (typeof res.pauseBelowThreshold === 'boolean') powerSettings.pauseBelowThreshold = res.pauseBelowThreshold;
-    if (typeof res.batteryThreshold === 'number') powerSettings.batteryThreshold = res.batteryThreshold;
-    if (typeof res.pauseOnVramPressure === 'boolean') powerSettings.pauseOnVramPressure = res.pauseOnVramPressure;
+let popupSettingsCache = {};
+let popupSettingsCacheLoaded = false;
+
+const popupSettingsReadyPromise = Promise.all([
+  ext.storage?.sync?.get ? ext.storage.sync.get(POPUP_SETTINGS_KEYS).catch(() => ({})) : Promise.resolve({}),
+  ext.storage?.local?.get ? ext.storage.local.get(POPUP_LOCAL_KEYS).catch(() => ({})) : Promise.resolve({})
+]).then(([syncRes, localRes]) => {
+  const safeSync = syncRes && typeof syncRes === 'object' ? syncRes : {};
+  const safeLocal = localRes && typeof localRes === 'object' ? localRes : {};
+  const merged = { ...safeSync, ...safeLocal };
+  if (!Array.isArray(merged.ensembleConfigsV2) || !merged.ensembleConfigsV2.length) {
+    if (Array.isArray(safeLocal.ensembleConfigsV2) && safeLocal.ensembleConfigsV2.length) {
+      merged.ensembleConfigsV2 = safeLocal.ensembleConfigsV2;
+    } else if (Array.isArray(safeSync.ensembleConfigsV2) && safeSync.ensembleConfigsV2.length) {
+      merged.ensembleConfigsV2 = safeSync.ensembleConfigsV2;
+    }
   }
-}).catch(() => {});
+  popupSettingsCache = merged;
+  popupSettingsCacheLoaded = true;
+
+  if (typeof merged.enabled === 'boolean') {
+    masterEnabled = merged.enabled;
+  }
+  if (!masterEnabled) {
+    cancelAllNativeWork();
+  }
+  if (typeof merged.pauseOnBattery === 'boolean') powerSettings.pauseOnBattery = merged.pauseOnBattery;
+  if (typeof merged.pauseBelowThreshold === 'boolean') powerSettings.pauseBelowThreshold = merged.pauseBelowThreshold;
+  if (typeof merged.batteryThreshold === 'number') powerSettings.batteryThreshold = merged.batteryThreshold;
+  if (typeof merged.pauseOnVramPressure === 'boolean') powerSettings.pauseOnVramPressure = merged.pauseOnVramPressure;
+}).catch(() => {
+  popupSettingsCacheLoaded = true;
+});
 
 ext.storage.onChanged.addListener((changes, area) => {
+  if (changes && typeof changes === 'object') {
+    for (const key of Object.keys(changes)) {
+      if (!POPUP_KEY_SET.has(key)) continue;
+      const val = changes[key] ? changes[key].newValue : undefined;
+      if (val === undefined) {
+        delete popupSettingsCache[key];
+      } else {
+        popupSettingsCache[key] = val;
+      }
+    }
+  }
   if (changes.enabled) {
     masterEnabled = Boolean(changes.enabled.newValue);
     if (!masterEnabled) {
@@ -1311,6 +1376,46 @@ ext.storage.onChanged.addListener((changes, area) => {
     }
   }
 });
+
+function hasActivePowerPolicy() {
+  return Boolean(
+    powerSettings.pauseOnBattery ||
+    (powerSettings.pauseBelowThreshold && powerSettings.batteryThreshold > 0) ||
+    powerSettings.pauseOnVramPressure
+  );
+}
+
+function computeIsPowerPausedSync() {
+  const power = cachedPowerStatus;
+  return Boolean(
+    (powerSettings.pauseOnBattery && !power.is_plugged_in) ||
+    (powerSettings.pauseBelowThreshold && powerSettings.batteryThreshold > 0 && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) ||
+    (powerSettings.pauseOnVramPressure && Boolean(power.vram_pressure))
+  );
+}
+
+globalThis.__fvfGetPopupBootstrap = function () {
+  const now = Date.now();
+  return {
+    ok: true,
+    settingsLoaded: popupSettingsCacheLoaded,
+    settings: popupSettingsCache,
+    hostConnected: Boolean((nativePort && lastNativePongAt > 0) || popupSettingsCache.fvf_last_host_connected),
+    hostFresh: Boolean(nativePort && lastNativePongAt && (now - lastNativePongAt) < 15000),
+    hostVersion: lastKnownHostVersion || '',
+    activity: {
+      ok: true,
+      masterEnabled,
+      isLoading: activeClassifyCount > 0,
+      activeCount: activeClassifyCount,
+      isPaused: computeIsPowerPausedSync(),
+      power: cachedPowerStatus
+    },
+    modelsPayload: (cachedListModels.data && (now - cachedListModels.timestamp) < IPC_CACHE_TTL_MS) ? cachedListModels.data : null,
+    librariesPayload: (cachedImageLibraries.data && (now - cachedImageLibraries.timestamp) < IPC_CACHE_TTL_MS) ? cachedImageLibraries.data : null,
+    bellowsPayload: (cachedBellowsStatus.data && (now - cachedBellowsStatus.timestamp) < 15000) ? cachedBellowsStatus.data : null
+  };
+};
 
 let cachedPowerStatus = {
   ok: true,
@@ -1356,7 +1461,12 @@ async function getSystemPowerStatus() {
 
   // Native Host check (provides power on desktop/Firefox AND external VRAM/memory pressure)
   try {
-    const res = await sendToNative({ type: 'getPowerStatus', requestId: makeRequestId() }, { timeoutMs: 3000 });
+    const res = await sendToNative({
+      type: 'getPowerStatus',
+      version: 2,
+      checkVram: Boolean(powerSettings.pauseOnVramPressure),
+      requestId: makeRequestId()
+    }, { timeoutMs: 3000 });
     if (res && res.ok) {
       const vramPressure = Boolean(res.vram_pressure);
       if (vramPressure && powerSettings.pauseOnVramPressure && (now - lastVramAutoUnloadedAt) > 10000) {
@@ -1744,10 +1854,80 @@ if (ext.contextMenus && ext.contextMenus.onClicked) {
   });
 }
 
+let cachedPlatformOs = '';
+if (ext && ext.runtime && typeof ext.runtime.getPlatformInfo === 'function') {
+  Promise.resolve(ext.runtime.getPlatformInfo())
+    .then((info) => {
+      if (info && info.os) cachedPlatformOs = String(info.os).toLowerCase();
+    })
+    .catch(() => {});
+}
+
+const batchReportSessionsByTab = new Map();
+
+function serializeBatchSession(session) {
+  if (!session) {
+    return { active: false, useWebpageMode: false, sourceTabId: null, items: [] };
+  }
+  return {
+    active: Boolean(session.active),
+    useWebpageMode: Boolean(session.useWebpageMode),
+    sourceTabId: session.sourceTabId ?? null,
+    items: Array.from(session.items.values())
+  };
+}
+
+if (ext.tabs && ext.tabs.onRemoved) {
+  ext.tabs.onRemoved.addListener((tabId) => {
+    batchReportSessionsByTab.delete(tabId);
+  });
+}
+
+if (ext.tabs && ext.tabs.onUpdated) {
+  ext.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status !== 'complete') return;
+    const sess = batchReportSessionsByTab.get(tabId);
+    if (!sess || !sess.active) return;
+    if (tab && tab.url && !/^https?:/i.test(tab.url)) return;
+    ext.tabs.sendMessage(tabId, {
+      type: 'ACTIVATE_BATCH_REPORT_MODE',
+      sourceTabId: sess.sourceTabId ?? null,
+      session: serializeBatchSession(sess)
+    }).catch(() => {});
+  });
+}
+
 ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'PING') {
-    sendResponse({ ok: true, time: Date.now(), extensionVersion: ext.runtime.getManifest?.()?.version || '0.1.0' });
+    sendResponse({
+      ok: true,
+      time: Date.now(),
+      extensionVersion: ext.runtime.getManifest?.()?.version || '0.1.0',
+      platformOs: cachedPlatformOs || undefined
+    });
     return false;
+  }
+
+  if (message && message.type === 'GET_PLATFORM_INFO') {
+    (async () => {
+      if (!cachedPlatformOs && ext && ext.runtime && typeof ext.runtime.getPlatformInfo === 'function') {
+        const info = await ext.runtime.getPlatformInfo();
+        if (info && info.os) cachedPlatformOs = String(info.os).toLowerCase();
+      }
+      sendResponse({ ok: true, os: cachedPlatformOs || 'unknown' });
+    })().catch(() => sendResponse({ ok: true, os: cachedPlatformOs || 'unknown' }));
+    return true;
+  }
+
+  if (message && message.type === 'GET_POPUP_BOOTSTRAP') {
+    if (popupSettingsCacheLoaded) {
+      sendResponse(globalThis.__fvfGetPopupBootstrap());
+      return false;
+    }
+    popupSettingsReadyPromise
+      .then(() => sendResponse(globalThis.__fvfGetPopupBootstrap()))
+      .catch(() => sendResponse(globalThis.__fvfGetPopupBootstrap()));
+    return true;
   }
 
   if (message && message.type === 'OPEN_ONBOARDING') {
@@ -1757,7 +1937,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message && message.type === 'OPEN_OPTIONS_FULLPAGE') {
-    const optionsUrl = ext.runtime.getURL('options/options.html');
+    const optionsUrl = ext.runtime.getURL('options/options.html?fullpage=1');
     if (ext.tabs && ext.tabs.create) {
       ext.tabs.create({ url: optionsUrl });
     }
@@ -2360,9 +2540,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message && message.type === 'GET_ACTIVITY_STATUS') {
     const power = cachedPowerStatus;
-    const isPaused = (powerSettings.pauseOnBattery && !power.is_plugged_in) ||
-                     (powerSettings.pauseBelowThreshold && powerSettings.batteryThreshold > 0 && typeof power.battery_percent === 'number' && power.battery_percent <= powerSettings.batteryThreshold) ||
-                     (powerSettings.pauseOnVramPressure && Boolean(power.vram_pressure));
+    const isPaused = computeIsPowerPausedSync();
     sendResponse({
       ok: true,
       masterEnabled,
@@ -2371,7 +2549,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       isPaused,
       power
     });
-    if (Date.now() - (cachedPowerStatus.timestamp || 0) >= 5000) {
+    if (hasActivePowerPolicy() && Date.now() - (cachedPowerStatus.timestamp || 0) >= 5000) {
       getSystemPowerStatus().catch(() => {});
     }
     return false;
@@ -2822,7 +3000,23 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'SUBMIT_COMMUNITY_REPORT_BATCH') {
     const tabId = sender?.tab?.id;
     const batchId = message.batchId || '';
-    submitCommunityReportBatchToHf(message.reports, (percent, stage) => {
+    const session = tabId != null ? batchReportSessionsByTab.get(tabId) : null;
+    const mergedReports = Array.isArray(message.reports)
+      ? message.reports.map((rep) => {
+          if (!rep || rep.sanitizedDataUrl || !session || !rep.key) return rep;
+          const stored = session.items.get(rep.key);
+          if (stored && stored.sanitizedDataUrl) {
+            return Object.assign({}, rep, {
+              sanitizedDataUrl: stored.sanitizedDataUrl,
+              width: rep.width || stored.width || 0,
+              height: rep.height || stored.height || 0
+            });
+          }
+          return rep;
+        })
+      : [];
+
+    submitCommunityReportBatchToHf(mergedReports, (percent, stage) => {
       if (tabId != null) {
         ext.tabs.sendMessage(tabId, {
           type: 'COMMUNITY_REPORT_BATCH_PROGRESS',
@@ -2832,9 +3026,89 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }).catch(() => {});
       }
     })
-      .then((res) => sendResponse(res))
+      .then((res) => {
+        if (res && res.ok && tabId != null) {
+          batchReportSessionsByTab.delete(tabId);
+        }
+        sendResponse(res);
+      })
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
+  }
+
+  if (message && message.type === 'GET_BATCH_REPORT_SESSION') {
+    const tabId = sender?.tab?.id;
+    const sess = tabId != null ? batchReportSessionsByTab.get(tabId) : null;
+    if (sess && sess.active) {
+      sendResponse({ ok: true, active: true, session: serializeBatchSession(sess) });
+    } else {
+      sendResponse({ ok: true, active: false, session: null });
+    }
+    return false;
+  }
+
+  if (message && message.type === 'UPSERT_BATCH_REPORT_ITEM') {
+    const tabId = sender?.tab?.id;
+    const key = typeof message.key === 'string' ? message.key : '';
+    const item = message.item && typeof message.item === 'object' ? Object.assign({}, message.item, { key }) : null;
+    if (tabId != null && key && item) {
+      let sess = batchReportSessionsByTab.get(tabId);
+      if (!sess) {
+        sess = { active: true, useWebpageMode: false, sourceTabId: null, items: new Map() };
+        batchReportSessionsByTab.set(tabId, sess);
+      }
+      const prev = sess.items.get(key);
+      if (prev && prev.sanitizedDataUrl && !item.sanitizedDataUrl) {
+        item.sanitizedDataUrl = prev.sanitizedDataUrl;
+      }
+      sess.items.set(key, item);
+      if (item.modality === 'image' && !item.sanitizedDataUrl && item.srcUrl) {
+        fetchImageAsSanitizedJpeg(item.srcUrl, 768, 0.85)
+          .then((fetched) => {
+            if (!fetched || !fetched.sanitizedDataUrl) return;
+            const liveSess = batchReportSessionsByTab.get(tabId);
+            const liveItem = liveSess && liveSess.items.get(key);
+            if (liveItem && !liveItem.sanitizedDataUrl) {
+              liveItem.sanitizedDataUrl = fetched.sanitizedDataUrl;
+              if (!liveItem.width) liveItem.width = fetched.width;
+              if (!liveItem.height) liveItem.height = fetched.height;
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message && message.type === 'REMOVE_BATCH_REPORT_ITEM') {
+    const tabId = sender?.tab?.id;
+    const key = typeof message.key === 'string' ? message.key : '';
+    if (tabId != null && key) {
+      const sess = batchReportSessionsByTab.get(tabId);
+      if (sess) sess.items.delete(key);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message && message.type === 'SET_BATCH_REPORT_USE_WEBPAGE') {
+    const tabId = sender?.tab?.id;
+    if (tabId != null) {
+      const sess = batchReportSessionsByTab.get(tabId);
+      if (sess) sess.useWebpageMode = Boolean(message.useWebpageMode);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message && message.type === 'EXIT_BATCH_REPORT_MODE') {
+    const tabId = sender?.tab?.id;
+    if (tabId != null) {
+      batchReportSessionsByTab.delete(tabId);
+    }
+    sendResponse({ ok: true });
+    return false;
   }
 
   if (message && message.type === 'CACHE_REPORTED_CLASSIFICATIONS') {
@@ -2898,9 +3172,17 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       await ext.tabs.update(targetTab.id, { active: true }).catch(() => {});
       const sourceTabId = sender?.tab?.id ?? null;
+      let sess = batchReportSessionsByTab.get(targetTab.id);
+      if (!sess || !sess.active) {
+        sess = { active: true, useWebpageMode: false, sourceTabId, items: new Map() };
+        batchReportSessionsByTab.set(targetTab.id, sess);
+      } else {
+        sess.sourceTabId = sourceTabId ?? sess.sourceTabId;
+      }
       const res = await ext.tabs.sendMessage(targetTab.id, {
         type: 'ACTIVATE_BATCH_REPORT_MODE',
-        sourceTabId
+        sourceTabId: sess.sourceTabId,
+        session: serializeBatchSession(sess)
       }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
       if (!res || res.ok === false) {
         sendResponse({
@@ -3299,7 +3581,7 @@ async function fetchImageAsSanitizedJpeg(srcUrl, maxDim = 1024, quality = 0.92) 
   }
 }
 
-async function prepareCommunityReportArtifact(reportInput, username) {
+async function prepareCommunityReportArtifact(reportInput, username, { maxDim = 1024, quality = 0.92 } = {}) {
   const modality = reportInput?.modality === 'text' ? 'text' : 'image';
   const safeUser = username.replace(/[^a-zA-Z0-9._-]/g, '_');
   const reportedLabel = Number(reportInput?.reportedLabel) === 1 ? 1 : 0;
@@ -3336,7 +3618,7 @@ async function prepareCommunityReportArtifact(reportInput, username) {
     let imgWidth = Number(reportInput?.width || 0);
     let imgHeight = Number(reportInput?.height || 0);
     if (!sanitizedDataUrl.startsWith('data:image/jpeg;base64,') && reportInput?.srcUrl) {
-      const fetched = await fetchImageAsSanitizedJpeg(reportInput.srcUrl);
+      const fetched = await fetchImageAsSanitizedJpeg(reportInput.srcUrl, maxDim, quality);
       if (fetched && fetched.sanitizedDataUrl) {
         sanitizedDataUrl = fetched.sanitizedDataUrl;
         if (!imgWidth) imgWidth = fetched.width;
@@ -3385,6 +3667,44 @@ async function prepareCommunityReportArtifact(reportInput, username) {
   };
 }
 
+async function hfFetchWithRetry(url, init, stepLabel, { retries = 2, timeoutMs = 45000 } = {}) {
+  let hostLabel = 'huggingface.co';
+  try {
+    hostLabel = new URL(url).host || hostLabel;
+  } catch (_) {}
+
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const reqInit = controller ? Object.assign({}, init, { signal: controller.signal }) : init;
+      const resp = await fetch(url, reqInit);
+      if (timer) clearTimeout(timer);
+      if (!resp.ok && (resp.status >= 500 || resp.status === 429) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        continue;
+      }
+      return { ok: true, resp };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+  const msg = lastErr?.name === 'AbortError'
+    ? `Timed out after ${Math.round(timeoutMs / 1000)}s`
+    : (lastErr?.message || String(lastErr || 'Network error'));
+  return {
+    ok: false,
+    networkError: true,
+    error: `Hugging Face ${stepLabel} network error (${hostLabel}): ${msg}`
+  };
+}
+
 async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, headerDescription, onProgress) {
   onProgress?.(15, 'Preparing Hugging Face pull request…');
 
@@ -3394,7 +3714,7 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
     fileEntries.push({ path: art.jsonPath, bytes: art.jsonBytes, sha256: null });
   }
 
-  const preResp = await fetch(
+  const preAttempt = await hfFetchWithRetry(
     `https://huggingface.co/api/datasets/${COMMUNITY_REPORTS_HF_REPO}/preupload/main?create_pr=1`,
     {
       method: 'POST',
@@ -3409,8 +3729,11 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
           sample: arrayBufferToBase64(entry.bytes.slice(0, 512))
         }))
       })
-    }
+    },
+    'preupload'
   );
+  if (!preAttempt.ok) return preAttempt;
+  const preResp = preAttempt.resp;
   if (!preResp.ok) {
     const errBody = await preResp.text().catch(() => '');
     return {
@@ -3444,7 +3767,7 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
       }
     }
     const lfsUniqueList = Array.from(uniqueLfsByOid.values());
-    const lfsResp = await fetch(
+    const lfsBatchAttempt = await hfFetchWithRetry(
       `https://huggingface.co/datasets/${COMMUNITY_REPORTS_HF_REPO}.git/info/lfs/objects/batch`,
       {
         method: 'POST',
@@ -3459,8 +3782,11 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
           objects: lfsUniqueList.map((e) => ({ oid: e.sha256, size: e.bytes.byteLength })),
           hash_algo: 'sha256'
         })
-      }
+      },
+      'LFS batch'
     );
+    if (!lfsBatchAttempt.ok) return lfsBatchAttempt;
+    const lfsResp = lfsBatchAttempt.resp;
     if (!lfsResp.ok) {
       return { ok: false, error: `Hugging Face LFS batch failed (HTTP ${lfsResp.status})` };
     }
@@ -3475,11 +3801,18 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
         return { ok: false, error: `Hugging Face LFS rejected upload (${code}): ${msg}` };
       }
       if (obj?.actions?.upload?.href) {
-        const putResp = await fetch(obj.actions.upload.href, {
-          method: 'PUT',
-          headers: obj.actions.upload.header || {},
-          body: entry.bytes
-        });
+        const putAttempt = await hfFetchWithRetry(
+          obj.actions.upload.href,
+          {
+            method: 'PUT',
+            headers: obj.actions.upload.header || {},
+            body: entry.bytes
+          },
+          `LFS upload (${i + 1}/${lfsUniqueList.length})`,
+          { timeoutMs: 60000 }
+        );
+        if (!putAttempt.ok) return putAttempt;
+        const putResp = putAttempt.resp;
         if (!putResp.ok) {
           return { ok: false, error: `Hugging Face LFS upload failed (HTTP ${putResp.status})` };
         }
@@ -3488,11 +3821,17 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
           if (obj.actions.verify.href.startsWith('https://huggingface.co/') && !verifyHeaders.Authorization) {
             verifyHeaders.Authorization = `Bearer ${token}`;
           }
-          const verifyResp = await fetch(obj.actions.verify.href, {
-            method: 'POST',
-            headers: verifyHeaders,
-            body: JSON.stringify({ oid: entry.sha256, size: entry.bytes.byteLength })
-          });
+          const verifyAttempt = await hfFetchWithRetry(
+            obj.actions.verify.href,
+            {
+              method: 'POST',
+              headers: verifyHeaders,
+              body: JSON.stringify({ oid: entry.sha256, size: entry.bytes.byteLength })
+            },
+            `LFS verify (${i + 1}/${lfsUniqueList.length})`
+          );
+          if (!verifyAttempt.ok) return verifyAttempt;
+          const verifyResp = verifyAttempt.resp;
           if (!verifyResp.ok) {
             return { ok: false, error: `Hugging Face LFS verify failed (HTTP ${verifyResp.status})` };
           }
@@ -3505,13 +3844,6 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
 
   onProgress?.(80, 'Creating Hugging Face pull request…');
 
-  const headerLine = JSON.stringify({
-    key: 'header',
-    value: {
-      summary: headerSummary,
-      description: headerDescription
-    }
-  });
   const opLines = fileEntries.map((entry) => {
     if (modeByPath.get(entry.path) === 'lfs') {
       return JSON.stringify({
@@ -3525,26 +3857,83 @@ async function commitCommunityArtifactsToHf(artifacts, token, headerSummary, hea
     });
   });
 
-  const commitResp = await fetch(
-    `https://huggingface.co/api/datasets/${COMMUNITY_REPORTS_HF_REPO}/commit/main?create_pr=1`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/x-ndjson'
-      },
-      body: [headerLine, ...opLines].join('\n')
+  // Chunk large commit payloads (~2.2 MB per request) onto the same PR so large batches never hit proxy size limits
+  const MAX_COMMIT_BYTES = 2200000;
+  const commitChunks = [];
+  let currentChunk = [];
+  let currentBytes = 0;
+  for (const line of opLines) {
+    const lineBytes = line.length + 1;
+    if (currentChunk.length > 0 && currentBytes + lineBytes > MAX_COMMIT_BYTES) {
+      commitChunks.push(currentChunk);
+      currentChunk = [];
+      currentBytes = 0;
     }
-  );
-  if (!commitResp.ok) {
-    const errText = await commitResp.text().catch(() => '');
-    return { ok: false, error: `Hugging Face commit PR failed (HTTP ${commitResp.status}): ${errText.slice(0, 180)}` };
+    currentChunk.push(line);
+    currentBytes += lineBytes;
   }
+  if (currentChunk.length > 0) {
+    commitChunks.push(currentChunk);
+  }
+
+  let prUrl = `https://huggingface.co/datasets/${COMMUNITY_REPORTS_HF_REPO}/discussions`;
+  let prBranchRef = null;
+  for (let cIdx = 0; cIdx < commitChunks.length; cIdx++) {
+    const chunkLines = commitChunks[cIdx];
+    const isFirst = cIdx === 0;
+    const chunkSummary = commitChunks.length > 1
+      ? `${headerSummary} (part ${cIdx + 1}/${commitChunks.length})`
+      : headerSummary;
+    const headerLine = JSON.stringify({
+      key: 'header',
+      value: {
+        summary: chunkSummary,
+        description: headerDescription
+      }
+    });
+    const commitUrl = isFirst
+      ? `https://huggingface.co/api/datasets/${COMMUNITY_REPORTS_HF_REPO}/commit/main?create_pr=1`
+      : `https://huggingface.co/api/datasets/${COMMUNITY_REPORTS_HF_REPO}/commit/${encodeURIComponent(prBranchRef)}`;
+
+    const commitAttempt = await hfFetchWithRetry(
+      commitUrl,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/x-ndjson'
+        },
+        body: [headerLine, ...chunkLines].join('\n')
+      },
+      `commit PR (${cIdx + 1}/${commitChunks.length})`,
+      { timeoutMs: 60000 }
+    );
+    if (!commitAttempt.ok) return commitAttempt;
+    const commitResp = commitAttempt.resp;
+    if (!commitResp.ok) {
+      const errText = await commitResp.text().catch(() => '');
+      return { ok: false, error: `Hugging Face commit PR failed (HTTP ${commitResp.status}): ${errText.slice(0, 180)}` };
+    }
+    const commitJson = await commitResp.json().catch(() => ({}));
+    if (isFirst) {
+      prUrl = commitJson?.pullRequestUrl || commitJson?.commitUrl || prUrl;
+      const prMatch = String(prUrl).match(/\/discussions\/(\d+)/);
+      if (prMatch) {
+        prBranchRef = `refs/pr/${prMatch[1]}`;
+      } else if (commitChunks.length > 1) {
+        return { ok: false, error: 'Hugging Face created PR without a pull request number for remaining batch chunks.' };
+      }
+    }
+    if (commitChunks.length > 1) {
+      const pct = 80 + Math.round(((cIdx + 1) / commitChunks.length) * 19);
+      onProgress?.(pct, `Committed batch part ${cIdx + 1}/${commitChunks.length}…`);
+    }
+  }
+
   onProgress?.(100, 'Submitted');
-  const commitJson = await commitResp.json().catch(() => ({}));
   return {
     ok: true,
-    prUrl: commitJson?.pullRequestUrl || commitJson?.commitUrl || `https://huggingface.co/datasets/${COMMUNITY_REPORTS_HF_REPO}/discussions`,
+    prUrl,
     sha256: artifacts[0]?.sha256 || '',
     count: artifacts.length
   };
@@ -3581,10 +3970,12 @@ async function submitCommunityReportBatchToHf(reportsInput, onProgress) {
   }
 
   onProgress?.(5, 'Preparing marked elements…');
+  const isLargeBatch = reportsInput.length > 5;
+  const imgOpts = isLargeBatch ? { maxDim: 768, quality: 0.85 } : { maxDim: 1024, quality: 0.92 };
   const dedupedByShortId = new Map();
   let skippedCount = 0;
   for (const item of reportsInput) {
-    const art = await prepareCommunityReportArtifact(item, username);
+    const art = await prepareCommunityReportArtifact(item, username, imgOpts);
     if (!art.ok) {
       skippedCount += 1;
       continue;

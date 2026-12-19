@@ -3,7 +3,7 @@
   "repository": "LuckyCowMoo/Fire-vs-Fire",
   "branch": "FVF-clean",
   "author": "LuckyCowMoo",
-  "updated_at": "2026-12-15T07:18:00Z",
+  "updated_at": "2026-12-19T23:25:00Z",
   "models": [
     {
       "id": "fvf_heimdall02",
@@ -115,20 +115,20 @@
     },
     {
       "id": "fvf_heimdall04_b",
-      "name": "FvF Heimdall 4.3",
-      "version": "4.3.0",
+      "name": "FvF Heimdall 4.4",
+      "version": "4.4.0",
       "modality": "image",
       "status": "available",
       "recommended": true,
       "is_ai_detector": true,
-      "category_name": "FvF Heimdall 4.3",
+      "category_name": "FvF Heimdall 4.4",
       "label": "AI generated",
       "default_threshold": 0.75,
       "default_color": "#FF0055",
       "size_mb": 116.2,
       "architecture": "Quad-Stream 24-Ch FFT + ForensicNeXt + Intrinsic Structural Grouping + AFPL Loss",
       "tagline": "Calibrated Anti-False-Positive AI Detector",
-      "description": "FvF Heimdall 4.3 (v4.3.0, Epoch 13) trained with Wild-Web CDN distortion invariance (JPEG/WebP/AVIF + multi-kernel thumbnail chains) and 590 cumulative community misclassification reports. Achieves 98.86% AUC, 95.51% balanced accuracy, and 3.27% FPR on the 3,929-image unseen pro-photo holdout @ 75% threshold (100% on approved community reports). Runs INT8 ONNX-first with Hexagon NPU QDQ and automatic PyTorch fallback.",
+      "description": "FvF Heimdall 4.4 (v4.4.0, full-dataset Epoch 13, calibrated T=1.50) expands training with 36,441 verified anti-false-positive images across pre-2021 anime/manga, white-background e-commerce products, browser-composited transparent RGBA cutouts, diagrams/charts/infographics, SVG flat vectors, pre-2021 video games, 256-color GIF quantization, and 671 cumulative community reports. Slashes Blind-Spot Holdout FPR@0.75 from 39.65% to 1.81% (0.9924 AUC, 95.18% BalAcc) while achieving 0.9865 AUC, 94.90% BalAcc, and 2.38% FPR on the 3,929-image pro-photo holdout (100% on approved community reports). Runs INT8 ONNX-first with Hexagon NPU QDQ and automatic PyTorch fallback.",
       "files": [
         {
           "type": "classifier_py",

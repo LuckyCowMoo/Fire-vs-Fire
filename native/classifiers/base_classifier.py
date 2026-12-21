@@ -824,9 +824,14 @@ class BaseClassifier(ABC):
                     stale.unlink(missing_ok=True)
 
             return _open_sess(model_path, enable_qnn_compile_ctx=ctx_path)
-        except Exception:
+        except Exception as qnn_ctx_exc:
             if ctx_path is not None and ctx_path.exists():
                 ctx_path.unlink(missing_ok=True)
+            print(
+                f"[BaseClassifier] QNN context cache failed for {model_path.name} ({qnn_ctx_exc}); retrying uncached",
+                file=sys.stderr,
+                flush=True,
+            )
             return _open_sess(model_path)
 
     @staticmethod

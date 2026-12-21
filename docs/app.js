@@ -1091,7 +1091,9 @@ function handleDownloadProgressEvent(progress) {
   }
 
   let percent = 0;
-  if (progress.percent === 100 || (mbTotal > 0 && mbDone >= mbTotal && progress.percent != null && progress.percent >= 100)) {
+  if (progress.phase === 'optimizing' && progress.percent != null && Number.isFinite(progress.percent)) {
+    percent = Math.min(99, Math.max(0, Math.round(progress.percent)));
+  } else if (progress.percent === 100 || (mbTotal > 0 && mbDone >= mbTotal && progress.percent != null && progress.percent >= 100)) {
     percent = 100;
   } else if (mbTotal > 0 && progress.bytesDownloaded != null) {
     percent = Math.min(99, Math.max(0, Math.round((mbDone / mbTotal) * 100)));
